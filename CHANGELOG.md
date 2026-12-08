@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.28.0 (2026-12-08)
+
+### Chore
+
+ - <csr-id-dba8cd1c014b385947fdbba8e1508ffe40d152db/> refresh locked dependency versions
+
+### Performance
+
+ - <csr-id-f54b8666ebe901f7e71875ac0b47baf05ecce1fa/> optimize font backend cold paths
+   Cache font variants, shape plans, and candidates; adapt batched CJK
+   shaping to tiqian 0.10.
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 2 commits contributed to the release.
+ - 15 days passed between releases.
+ - 2 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Refresh locked dependency versions ([`dba8cd1`](https://github.com/Icemic/huozi-rs/commit/dba8cd1c014b385947fdbba8e1508ffe40d152db))
+    - Optimize font backend cold paths ([`f54b866`](https://github.com/Icemic/huozi-rs/commit/f54b8666ebe901f7e71875ac0b47baf05ecce1fa))
+</details>
+
 ## v0.27.0 (2026-11-23)
 
 ### Chore
@@ -20,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 3 commits contributed to the release.
+ - 4 commits contributed to the release.
  - 27 days passed between releases.
  - 3 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
@@ -32,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
+    - Release huozi v0.27.0 ([`a6f1a72`](https://github.com/Icemic/huozi-rs/commit/a6f1a729ca67002884dfd5b4ae92d2caa248b45f))
     - Update locked dependencies ([`8a19724`](https://github.com/Icemic/huozi-rs/commit/8a1972448bd3561f70b319760d0dbda32a4111b5))
     - Standardize enum values as kebab-case ([`03b579e`](https://github.com/Icemic/huozi-rs/commit/03b579eae56d7bd4f93bd70faf06c0746bb4a566))
     - Expose full paragraph style configuration ([`f42f25a`](https://github.com/Icemic/huozi-rs/commit/f42f25a383b8e63e16d5d61ad875dd1c5ea673e0))
