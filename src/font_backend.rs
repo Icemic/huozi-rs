@@ -1,4 +1,6 @@
-use harfrust::{Buffer, Direction, Feature, Font as HarfRustFont, Script, ShaperFont, Tag};
+use harfrust::{
+    Buffer, Direction, Feature, Font as HarfRustFont, Language, Script, ShapePlan, ShaperFont, Tag,
+};
 use log::warn;
 use lru::LruCache;
 use skrifa::attribute::{Attributes, Style};
@@ -10,12 +12,12 @@ use skrifa::string::StringId;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tiqian::common::HashSet;
 use tiqian::core::font_face::{
     FontFaceId, FontSynthesisInstance, FontVariationInstance, FontVariationSetting,
 };
-use tiqian::core::geometry::Rect;
+use tiqian::core::geometry::{Rect, TextRange};
 use tiqian::core::layout_model::{Cluster, Glyph, GlyphRun, ShapingDecisionInfo};
 use tiqian::core::text::Text;
 use tiqian::core::text_model::FontSynthesis;
@@ -128,9 +130,110 @@ struct FontFaceRecord {
     /// HarfRust 的字体模型。持有字体字节并通过内部缓存共享表解析结果，
     /// 供 shaping 时反复构造 `ShaperFont`。
     shaper_font: HarfRustFont,
+    /// 按变体设置缓存 `HarfRustFont` 实例，避免每次 shaping 重建变体轴坐标。
+    variant_fonts: RwLock<Vec<(FontVariationInstance, Arc<HarfRustFont>)>>,
+    /// 按 `(variation, direction, script, locale, features)` 缓存编译后的 `ShapePlan`。
+    shape_plans: RwLock<Vec<(ShapePlanKey, Arc<ShapePlan>)>>,
 }
 
-const INK_BOUNDS_CACHE_CAPACITY: usize = 1024;
+#[derive(Clone, PartialEq, Eq)]
+struct ShapePlanKey {
+    variation: FontVariationInstance,
+    direction: Direction,
+    script: Option<Script>,
+    locale: String,
+    features: Vec<String>,
+}
+
+impl FontFaceRecord {
+    /// 获取对应变体设置的 `HarfRustFont`；无变体设置时直接借用默认字体实例。
+    fn variant_font(&self, variation: &FontVariationInstance) -> Option<Arc<HarfRustFont>> {
+        if variation.settings().is_empty() {
+            return None;
+        }
+        if let Ok(cache) = self.variant_fonts.read()
+            && let Some((_, font)) = cache.iter().find(|(key, _)| key == variation)
+        {
+            return Some(Arc::clone(font));
+        }
+        let variation_settings: Vec<_> = variation
+            .settings()
+            .iter()
+            .map(|setting| (Tag::new(&feature_tag(setting.tag())), setting.value()))
+            .collect();
+        let built = Arc::new(
+            self.shaper_font
+                .instance_builder()
+                .variations(variation_settings)
+                .build(),
+        );
+        if let Ok(mut cache) = self.variant_fonts.write() {
+            if let Some((_, existing)) = cache.iter().find(|(key, _)| key == variation) {
+                return Some(Arc::clone(existing));
+            }
+            cache.push((variation.clone(), Arc::clone(&built)));
+        }
+        Some(built)
+    }
+
+    /// 获取或构建缓存的 `ShapePlan`，避免每次 shaping 重新编译 OpenType feature map。
+    #[allow(clippy::too_many_arguments)]
+    fn shape_plan(
+        &self,
+        font: &HarfRustFont,
+        variation: &FontVariationInstance,
+        direction: Direction,
+        script: Option<Script>,
+        locale: &str,
+        language: &Language,
+        features: &[String],
+        feature_values: &[Feature],
+    ) -> Arc<ShapePlan> {
+        if let Ok(cache) = self.shape_plans.read()
+            && let Some((_, plan)) = cache.iter().find(|(key, _)| {
+                key.direction == direction
+                    && key.script == script
+                    && key.locale == locale
+                    && key.features.as_slice() == features
+                    && &key.variation == variation
+            })
+        {
+            return Arc::clone(plan);
+        }
+        let plan = Arc::new(ShapePlan::new(
+            font,
+            direction,
+            script,
+            Some(language),
+            feature_values,
+        ));
+        if let Ok(mut cache) = self.shape_plans.write() {
+            if let Some((_, existing)) = cache.iter().find(|(key, _)| {
+                key.direction == direction
+                    && key.script == script
+                    && key.locale == locale
+                    && key.features.as_slice() == features
+                    && &key.variation == variation
+            }) {
+                return Arc::clone(existing);
+            }
+            cache.push((
+                ShapePlanKey {
+                    variation: variation.clone(),
+                    direction,
+                    script,
+                    locale: locale.to_owned(),
+                    features: features.to_vec(),
+                },
+                Arc::clone(&plan),
+            ));
+        }
+        plan
+    }
+}
+
+const INK_BOUNDS_CACHE_CAPACITY: usize = 4096;
+const CANDIDATE_CACHE_CAPACITY: usize = 64;
 const SYNTHETIC_BOLD_WEIGHT_THRESHOLD: i32 = 600;
 const SYNTHETIC_EMBOLDEN_EM: f32 = 1. / 60.;
 const SYNTHETIC_OBLIQUE_DEGREES: f32 = 14.0;
@@ -141,8 +244,25 @@ struct InkBoundsKey {
     glyph_id: u32,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CandidateCacheKey {
+    font_families: Vec<String>,
+    requested_weight: i32,
+    italic: bool,
+    font_synthesis: FontSynthesis,
+    role: FontRole,
+}
+
+struct CachedFontCandidate {
+    face_index: usize,
+    id: FontFaceId,
+    /// 预格式化的候选标识，避免每次 shaping 重复 `format!` 分配。
+    label: String,
+}
+
 struct FontCandidate<'a> {
     face: &'a FontFaceRecord,
+    face_index: usize,
     id: FontFaceId,
     weight: i32,
     style: FontFaceStyle,
@@ -158,6 +278,8 @@ pub(crate) struct HuoziFontManager {
     descriptor_indices: Arc<HashMap<FontFaceId, usize>>,
     capability_report: Arc<FontBackendCapabilityReport>,
     ink_bounds_cache: Arc<Mutex<LruCache<InkBoundsKey, Option<Rect>>>>,
+    /// 按请求样式与角色缓存候选字体顺序与解析后的 `FontFaceId`。
+    candidate_cache: Arc<RwLock<Vec<(CandidateCacheKey, Arc<[CachedFontCandidate]>)>>>,
 }
 
 impl HuoziFontManager {
@@ -237,6 +359,8 @@ impl HuoziFontManager {
                     typo_ascent: os2.as_ref().map(|table| table.s_typo_ascender()),
                     typo_descent: os2.as_ref().map(|table| table.s_typo_descender()),
                     shaper_font: harfrust_font,
+                    variant_fonts: RwLock::new(Vec::new()),
+                    shape_plans: RwLock::new(Vec::new()),
                 };
                 descriptors.push(
                     ReplayableFontFaceDescriptor::builder(
@@ -293,6 +417,7 @@ impl HuoziFontManager {
             descriptor_indices: Arc::new(descriptor_indices),
             capability_report: Arc::new(capability_report),
             ink_bounds_cache: Arc::new(Mutex::new(ink_bounds_cache)),
+            candidate_cache: Arc::new(RwLock::new(Vec::new())),
         })
     }
 
@@ -363,6 +488,7 @@ impl HuoziFontManager {
                     }
                     let candidate = font_candidate(
                         face,
+                        index,
                         requested_weight,
                         request.style.italic,
                         request.style.font_synthesis,
@@ -381,9 +507,83 @@ impl HuoziFontManager {
         candidates
     }
 
+    /// 获取或构建缓存的候选字体列表，命中时零分桶排序、零变体 `FontFaceId` 重建。
+    fn cached_candidates(&self, request: &FontBackendRequest) -> Arc<[CachedFontCandidate]> {
+        let requested_weight = request.style.font_weight.clamp(1, 1000);
+        let italic = request.style.italic;
+        let font_synthesis = request.style.font_synthesis;
+        let role = request.role;
+        let families = request.style.font_families.as_slice();
+        if let Ok(cache) = self.candidate_cache.read()
+            && let Some((_, cached)) = cache.iter().find(|(key, _)| {
+                key.requested_weight == requested_weight
+                    && key.italic == italic
+                    && key.font_synthesis == font_synthesis
+                    && key.role == role
+                    && key.font_families.as_slice() == families
+            })
+        {
+            return Arc::clone(cached);
+        }
+        let built: Arc<[CachedFontCandidate]> = self
+            .candidates(request)
+            .into_iter()
+            .map(|candidate| {
+                let label = format!(
+                    "source-{}#{}@{}",
+                    candidate.face.source_index,
+                    candidate.face.collection_index,
+                    candidate.id.variation_instance()
+                );
+                CachedFontCandidate {
+                    face_index: candidate.face_index,
+                    id: candidate.id,
+                    label,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        if let Ok(mut cache) = self.candidate_cache.write() {
+            if let Some((_, existing)) = cache.iter().find(|(key, _)| {
+                key.requested_weight == requested_weight
+                    && key.italic == italic
+                    && key.font_synthesis == font_synthesis
+                    && key.role == role
+                    && key.font_families.as_slice() == families
+            }) {
+                return Arc::clone(existing);
+            }
+            if cache.len() >= CANDIDATE_CACHE_CAPACITY {
+                cache.remove(0);
+            }
+            cache.push((
+                CandidateCacheKey {
+                    font_families: request.style.font_families.clone(),
+                    requested_weight,
+                    italic,
+                    font_synthesis,
+                    role,
+                },
+                Arc::clone(&built),
+            ));
+        }
+        built
+    }
+
     fn raw_metrics(&self, id: &FontFaceId, font_size: f32) -> RawFontMetrics {
         let face = self.face_for_id(id);
         let scale = font_size / face.units_per_em as f32;
+        if id.variation_instance().settings().is_empty() {
+            // 默认/静态字体实例的变体偏移量为零，直接复用加载期提取的表度量。
+            return RawFontMetrics {
+                ascent: face.ascent as f32 * scale,
+                descent: -(face.descent as f32 * scale),
+                leading: face.leading as f32 * scale,
+                source: FontMetricSource::RawTables,
+                typo_ascent: face.typo_ascent.map(|value| value as f32 * scale),
+                typo_descent: face.typo_descent.map(|value| -(value as f32 * scale)),
+            };
+        }
         let font = SkrifaFontRef::from_index(&face.bytes, face.collection_index)
             .expect("registered face must remain readable by SkRifa");
         let location = variation_location(&font, id.variation_instance());
@@ -435,8 +635,12 @@ impl HuoziFontManager {
         glyph_ink_bounds(&font, id, glyph_id, 1.0)
     }
 
-    fn scale_ink_bounds(&self, id: &FontFaceId, bounds: Rect, font_size: f32) -> Rect {
-        let scale = font_size / self.face_for_id(id).units_per_em as f32;
+    fn scale_ink_bounds_with_scale(
+        id: &FontFaceId,
+        bounds: Rect,
+        scale: f32,
+        font_size: f32,
+    ) -> Rect {
         let mut bounds = Rect {
             left: bounds.left * scale,
             top: bounds.top * scale,
@@ -451,6 +655,11 @@ impl HuoziFontManager {
             bounds.bottom += expansion;
         }
         bounds
+    }
+
+    fn scale_ink_bounds(&self, id: &FontFaceId, bounds: Rect, font_size: f32) -> Rect {
+        let scale = font_size / self.face_for_id(id).units_per_em as f32;
+        Self::scale_ink_bounds_with_scale(id, bounds, scale, font_size)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -489,20 +698,13 @@ impl HuoziFontManager {
     fn shape_one_face(
         &self,
         request: &FontBackendRequest,
-        candidate: &FontCandidate<'_>,
+        face: &FontFaceRecord,
+        face_id: &FontFaceId,
     ) -> (ShapingResult, u32) {
-        let face = candidate.face;
-        let font = &face.shaper_font;
-        let variation_settings: Vec<_> = candidate
-            .id
-            .variation_instance()
-            .settings()
-            .iter()
-            .map(|setting| (Tag::new(&feature_tag(setting.tag())), setting.value()))
-            .collect();
-        // 每次 shaping 按候选的变量实例构造字体实例；表解析结果由 `Font` 内部缓存共享。
-        let instance = font.instance_builder().variations(variation_settings).build();
-        let shaper = ShaperFont::new(&instance);
+        let variation = face_id.variation_instance();
+        let variant_font = face.variant_font(variation);
+        let active_font = variant_font.as_deref().unwrap_or(&face.shaper_font);
+        let shaper = ShaperFont::new(active_font);
         let mut buffer = Buffer::new();
         buffer.push_str(request.display_text.as_str());
         buffer.guess_segment_properties();
@@ -510,13 +712,14 @@ impl HuoziFontManager {
         if request.role == FontRole::CjkPunctuation {
             buffer.set_script(Some(Script::HAN));
         }
-        buffer.set_language(Some(
-            request
-                .style
-                .locale
-                .parse()
-                .unwrap_or_else(|_| "c".parse().expect("fallback language must parse")),
-        ));
+        let language: Language = request
+            .style
+            .locale
+            .parse()
+            .unwrap_or_else(|_| "c".parse().expect("fallback language must parse"));
+        buffer.set_language(Some(language.clone()));
+        let direction = buffer.direction();
+        let script = buffer.script();
         let features: Vec<_> = request
             .open_type_features
             .iter()
@@ -524,61 +727,140 @@ impl HuoziFontManager {
                 Feature::new(Tag::new(&feature_tag(feature)), feature_value(feature), ..)
             })
             .collect();
+        let plan = face.shape_plan(
+            active_font,
+            variation,
+            direction,
+            script,
+            request.style.locale.as_str(),
+            &language,
+            &request.open_type_features,
+            &features,
+        );
         if let Err(error) = harfrust::shape(
             &shaper,
             &mut buffer,
-            harfrust::ShapeOptions::new().features(&features),
+            harfrust::ShapeOptions::new()
+                .plan(Some(&plan))
+                .features(&features),
         ) {
             warn!("harfrust shaping failed for face {}: {error:?}", face.id);
         }
         let scale = request.style.font_size / face.units_per_em as f32;
-        let mut pen_x = 0_i64;
-        let glyphs: Vec<_> = buffer
-            .glyph_infos()
-            .iter()
-            .zip(buffer.glyph_positions())
-            .map(|(info, position)| {
-                let glyph = Glyph::builder(
+        let display_length = request.display_text.scalar_len();
+        let split_cjk = request.role == FontRole::CjkText
+            && request.range.length() > 1
+            && display_length.value() == request.range.length();
+
+        let (clusters, glyphs, advance) = if split_cjk {
+            // 适配 R0009：按 HarfRust 标量 cluster 偏移拆分为逐字 Cluster，
+            // 并以整数 pen_x 差值计算局部 glyph.x，确保与单字 shaping 几何一致。
+            let raw_len = buffer.glyph_infos().len();
+            let mut raw = Vec::with_capacity(raw_len);
+            let mut pen_x = 0_i64;
+            let mut cluster_ok = true;
+            for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                let Some(cluster_offset) =
+                    request.display_text.scalar_offset_at(info.cluster as usize)
+                else {
+                    cluster_ok = false;
+                    break;
+                };
+                raw.push((
                     info.glyph_id,
-                    request.range,
-                    position.x_advance as f32 * scale,
-                )
-                .x((pen_x + i64::from(position.x_offset)) as f32 * scale)
-                .y(-position.y_offset as f32 * scale)
-                .render_font_face(Some(candidate.id.clone()))
-                .build();
+                    cluster_offset,
+                    pen_x,
+                    position.x_offset,
+                    position.x_advance,
+                    position.y_offset,
+                ));
                 pen_x += i64::from(position.x_advance);
-                glyph
-            })
-            .collect();
-        let advance = pen_x as f32 * scale;
+            }
+            let total_advance = pen_x as f32 * scale;
+            let mut clusters = Vec::with_capacity(request.range.length() as usize);
+            let mut glyphs = Vec::with_capacity(raw.len());
+            if cluster_ok {
+                let mut index = 0;
+                while index < raw.len() {
+                    let cluster_start = raw[index].1;
+                    let mut end_index = index + 1;
+                    while end_index < raw.len() && raw[end_index].1 == cluster_start {
+                        end_index += 1;
+                    }
+                    let cluster_end = if end_index < raw.len() {
+                        raw[end_index].1
+                    } else {
+                        display_length
+                    };
+                    if cluster_end <= cluster_start {
+                        clusters.clear();
+                        glyphs.clear();
+                        break;
+                    }
+                    let cluster_range = TextRange::new(
+                        request.range.start() + cluster_start.value(),
+                        request.range.start() + cluster_end.value(),
+                    );
+                    let origin_pen_x = raw[index].2;
+                    let mut cluster_advance = 0.0_f32;
+                    for &(glyph_id, _, glyph_pen_x, x_offset, x_advance, y_offset) in
+                        &raw[index..end_index]
+                    {
+                        let adv = x_advance as f32 * scale;
+                        cluster_advance += adv;
+                        glyphs.push(
+                            Glyph::builder(glyph_id, cluster_range, adv)
+                                .x((glyph_pen_x - origin_pen_x + i64::from(x_offset)) as f32
+                                    * scale)
+                                .y(-y_offset as f32 * scale)
+                                .render_font_face(Some(face_id.clone()))
+                                .build(),
+                        );
+                    }
+                    clusters.push(Cluster::with_display_text(
+                        cluster_range,
+                        Text::from(request.text.slice(cluster_range)),
+                        Text::from(
+                            request
+                                .display_text
+                                .slice_offsets(cluster_start, cluster_end),
+                        ),
+                        face_id.clone(),
+                        cluster_advance,
+                    ));
+                    index = end_index;
+                }
+            }
+            if clusters.is_empty() {
+                build_single_cluster(request, &buffer, face_id, scale)
+            } else {
+                (clusters, glyphs, total_advance)
+            }
+        } else {
+            build_single_cluster(request, &buffer, face_id, scale)
+        };
+
         let missing_glyphs = glyphs.iter().filter(|glyph| glyph.id == 0).count() as u32;
-        let source_text = Text::from(request.text.slice(request.range));
         let decision = ShapingDecisionInfo::builder(request.range)
             .glyphs_without_ink_bounds(glyphs.len() as i32)
             .missing_glyphs(missing_glyphs as i32)
             .build();
-        let cluster = Cluster::with_display_text(
-            request.range,
-            source_text,
-            request.display_text.clone(),
-            candidate.id.clone(),
-            advance,
-        );
         let run = GlyphRun::with_open_type_features(
             request.range,
-            candidate.id.clone(),
+            face_id.clone(),
             glyphs,
             advance,
             request.open_type_features.clone(),
         );
         (
-            ShapingResult::with_decisions(vec![cluster], vec![run], vec![decision]),
+            ShapingResult::with_decisions(clusters, vec![run], vec![decision]),
             missing_glyphs,
         )
     }
 
     fn add_ink_bounds(&self, shaping: &mut ShapingResult, id: &FontFaceId, font_size: f32) {
+        let face = self.face_for_id(id);
+        let scale = font_size / face.units_per_em as f32;
         let mut cache = self
             .ink_bounds_cache
             .lock()
@@ -594,11 +876,11 @@ impl HuoziFontManager {
                 glyph_id: glyph.id,
             };
             glyph.bounds = if let Some(bounds) = cache.get(&key) {
-                bounds.map(|bounds| self.scale_ink_bounds(id, bounds, font_size))
+                bounds.map(|bounds| Self::scale_ink_bounds_with_scale(id, bounds, scale, font_size))
             } else {
                 let bounds = self.glyph_ink_bounds_uncached(id, glyph.id);
                 cache.put(key, bounds);
-                bounds.map(|bounds| self.scale_ink_bounds(id, bounds, font_size))
+                bounds.map(|bounds| Self::scale_ink_bounds_with_scale(id, bounds, scale, font_size))
             };
             glyphs_without_ink_bounds += i32::from(glyph.bounds.is_none());
         }
@@ -606,6 +888,44 @@ impl HuoziFontManager {
             decision.glyphs_without_ink_bounds = glyphs_without_ink_bounds;
         }
     }
+}
+
+/// 将整段 shaping 缓冲构造为单个聚合 `Cluster`（常规 Latin / 标点 / 单字及回退路径使用）。
+fn build_single_cluster(
+    request: &FontBackendRequest,
+    buffer: &Buffer,
+    face_id: &FontFaceId,
+    scale: f32,
+) -> (Vec<Cluster>, Vec<Glyph>, f32) {
+    let mut pen_x = 0_i64;
+    let glyphs: Vec<_> = buffer
+        .glyph_infos()
+        .iter()
+        .zip(buffer.glyph_positions())
+        .map(|(info, position)| {
+            let glyph = Glyph::builder(
+                info.glyph_id,
+                request.range,
+                position.x_advance as f32 * scale,
+            )
+            .x((pen_x + i64::from(position.x_offset)) as f32 * scale)
+            .y(-position.y_offset as f32 * scale)
+            .render_font_face(Some(face_id.clone()))
+            .build();
+            pen_x += i64::from(position.x_advance);
+            glyph
+        })
+        .collect();
+    let advance = pen_x as f32 * scale;
+    let source_text = Text::from(request.text.slice(request.range));
+    let cluster = Cluster::with_display_text(
+        request.range,
+        source_text,
+        request.display_text.clone(),
+        face_id.clone(),
+        advance,
+    );
+    (vec![cluster], glyphs, advance)
 }
 
 #[cfg(feature = "woff")]
@@ -644,30 +964,27 @@ impl ReplayableFontCatalog for HuoziFontManager {
 
 impl FontBackend for HuoziFontManager {
     fn shape(&self, request: &FontBackendRequest) -> FontBackendShapingResult {
-        let mut attempts = Vec::new();
+        let candidates = self.cached_candidates(request);
+        let mut attempts = Vec::with_capacity(1);
         let mut preferred = None;
-        for candidate in self.candidates(request) {
-            let (mut shaping, missing_glyphs) = self.shape_one_face(request, &candidate);
+        for candidate in candidates.iter() {
+            let face = &self.faces[candidate.face_index];
+            let (mut shaping, missing_glyphs) =
+                self.shape_one_face(request, face, &candidate.id);
             attempts.push(FontCandidateAttempt::new(
-                format!(
-                    "source-{}#{}@{}",
-                    candidate.face.source_index,
-                    candidate.face.collection_index,
-                    candidate.id.variation_instance()
-                ),
+                candidate.label.clone(),
                 candidate.id.clone(),
                 missing_glyphs,
             ));
             if missing_glyphs == 0 {
                 self.add_ink_bounds(&mut shaping, &candidate.id, request.style.font_size);
-                return FontBackendShapingResult::new(candidate.id, shaping, attempts);
+                return FontBackendShapingResult::new(candidate.id.clone(), shaping, attempts);
             }
             if preferred.is_none() {
-                preferred = Some((candidate.id, candidate.face, shaping));
-                continue;
+                preferred = Some((candidate.id.clone(), shaping));
             }
         }
-        let (face_id, _, mut shaping) =
+        let (face_id, mut shaping) =
             preferred.expect("HuoziFontManager must contain at least one face");
         self.add_ink_bounds(&mut shaping, &face_id, request.style.font_size);
         FontBackendShapingResult::new(face_id, shaping, attempts)
@@ -764,6 +1081,7 @@ fn font_variation_axis(axis: skrifa::Axis) -> FontVariationAxis {
 
 fn font_candidate(
     face: &FontFaceRecord,
+    face_index: usize,
     requested_weight: i32,
     italic: bool,
     font_synthesis: FontSynthesis,
@@ -823,6 +1141,7 @@ fn font_candidate(
     };
     FontCandidate {
         face,
+        face_index,
         id,
         weight,
         style,
@@ -1607,7 +1926,7 @@ mod tests {
             }),
         });
 
-        let candidate = font_candidate(&face, 400, true, FontSynthesis::ALL);
+        let candidate = font_candidate(&face, 0, 400, true, FontSynthesis::ALL);
 
         assert_eq!(variation_value(&candidate.id, "ital"), Some(1.0));
         assert_eq!(variation_value(&candidate.id, "slnt"), None);
@@ -1626,7 +1945,7 @@ mod tests {
             }),
         });
 
-        let candidate = font_candidate(&face, 400, true, FontSynthesis::ALL);
+        let candidate = font_candidate(&face, 0, 400, true, FontSynthesis::ALL);
 
         assert_eq!(variation_value(&candidate.id, "slnt"), Some(-10.0));
         assert_eq!(candidate.style, FontFaceStyle::Oblique);
@@ -1650,7 +1969,103 @@ mod tests {
             typo_ascent: Some(800),
             typo_descent: Some(-200),
             shaper_font: HarfRustFont::new(INTER, 0).expect("测试字体必须有效"),
+            variant_fonts: RwLock::new(Vec::new()),
+            shape_plans: RwLock::new(Vec::new()),
         }
+    }
+
+    /// 验证多标量 CjkText 请求按字拆分 Cluster，并保持与单字 shaping 一致的局部几何。
+    #[test]
+    fn splits_batched_cjk_text_into_per_scalar_clusters() {
+        let manager = HuoziFontManager::from_sources(vec![
+            FontSource::new(SOURCE_HAN_SANS.to_vec()).with_kind(FontSourceKind::Cjk),
+        ])
+        .unwrap();
+        let batched = manager.shape(&request("提椠排"));
+        assert_eq!(batched.shaping.clusters.len(), 3);
+        assert_eq!(batched.shaping.clusters[0].range, text_range(0, 1));
+        assert_eq!(batched.shaping.clusters[1].range, text_range(1, 2));
+        assert_eq!(batched.shaping.clusters[2].range, text_range(2, 3));
+        for (idx, ch) in ["提", "椠", "排"].iter().enumerate() {
+            let single = manager.shape(&request(ch));
+            assert_eq!(
+                batched.shaping.clusters[idx].advance,
+                single.shaping.clusters[0].advance
+            );
+            assert_eq!(
+                batched.shaping.glyph_runs[0].glyphs[idx].x,
+                single.shaping.glyph_runs[0].glyphs[0].x
+            );
+            assert_eq!(
+                batched.shaping.glyph_runs[0].glyphs[idx].cluster_range,
+                text_range(idx as i32, idx as i32 + 1)
+            );
+        }
+    }
+
+    /// 冷路径基准探针（手动运行：`cargo test --release --lib bench_cold_layout_path -- --ignored --nocapture`）。
+    #[test]
+    #[ignore]
+    fn bench_cold_layout_path() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        use tiqian::api::{ParagraphBuilder, ParagraphLayoutEngineBuilder, TextStyleOverride};
+        use tiqian::core::geometry::LayoutConstraints;
+
+        let manager = HuoziFontManager::from_sources(vec![
+            FontSource::with_alias(SOURCE_HAN_SANS.to_vec(), "Source Han Sans SC".to_owned())
+                .with_kind(FontSourceKind::Cjk),
+            FontSource::with_alias(INTER.to_vec(), "Inter".to_owned())
+                .with_kind(FontSourceKind::Western),
+        ])
+        .expect("测试字体目录必须有效");
+
+        let sample_paragraphs = [
+            "提椠（Tíqiàn）是专注于中日韩文本的文字排印引擎，同时兼容拉丁、希腊、西里尔等文本的排版。中文标点挤压、避头尾与中西文自动间距均在布局管线中统一处理。",
+            "在游戏与桌面应用中，首次排版（冷路径）需要完成文本角色分类、OpenType 字形整形、字形边界查询与断行规划。合理的字体后端缓存能够显著降低首帧延迟。",
+            "Rust 实现采用 Unicode scalar value 作为源文本坐标，与 UTF-8 存储和 HarfRust 字节偏移清晰分层，确保选择、光标与命中测试语义稳定。",
+            "Mixed CJK and Latin typography such as OpenType GSUB/GPOS shaping, kerning, and hyphenation must cooperate cleanly with 中文全角标点「引号」与（括号）挤压规则。",
+        ];
+
+        let mut inputs = Vec::with_capacity(sample_paragraphs.len() * 5);
+        for round in 0..5 {
+            for (idx, text) in sample_paragraphs.iter().enumerate() {
+                let mut builder = ParagraphBuilder::new(LayoutConstraints::with_defaults(672.0));
+                if (round + idx) % 3 == 0 {
+                    builder.styled(
+                        TextStyleOverride::builder().font_weight(600).build(),
+                        text,
+                    );
+                } else {
+                    builder.push(text);
+                }
+                inputs.push(builder.build().expect("样张段落必须构建成功"));
+            }
+        }
+
+        let run_once = || -> std::time::Duration {
+            let mut engine = ParagraphLayoutEngineBuilder::new(Box::new(manager.clone())).build();
+            let start = Instant::now();
+            for input in &inputs {
+                black_box(engine.layout(input.clone()));
+            }
+            start.elapsed()
+        };
+
+        for _ in 0..5 {
+            black_box(run_once());
+        }
+        let mut samples = Vec::with_capacity(50);
+        for _ in 0..50 {
+            samples.push(run_once().as_secs_f64() * 1000.0);
+        }
+        samples.sort_by(|a, b| a.total_cmp(b));
+        let min = samples[0];
+        let median = samples[samples.len() / 2];
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        println!(
+            "huozi cold layout (20 paras): min={min:.3} ms, median={median:.3} ms, mean={mean:.3} ms"
+        );
     }
 }
 
