@@ -2847,9 +2847,9 @@ dependencies = [
 
 [[package]]
 name = "tiqian"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52547496cfbe1fadb57787990dd011f04fbd22a92f6a18dfdc53f236c5b4e0f1"
+checksum = "de45ab0c940a30fccdcbdae168904c738c05011f67d295bbc0932eebe78b7a95"
 dependencies = [
  "hashbrown 0.17.2",
  "icu_properties",

@@ -369,7 +369,7 @@ impl HuoziFontManager {
                         HashSet::from([
                             FontRole::CjkText,
                             FontRole::CjkPunctuation,
-                            FontRole::LatinText,
+                            FontRole::WesternText,
                             FontRole::Symbol,
                             FontRole::Emoji,
                             FontRole::Unknown,
@@ -471,7 +471,7 @@ impl HuoziFontManager {
         let mut candidates = Vec::new();
         let target_kind = match request.role {
             FontRole::CjkText | FontRole::CjkPunctuation => Some(FontSourceKind::Cjk),
-            FontRole::LatinText => Some(FontSourceKind::Western),
+            FontRole::WesternText => Some(FontSourceKind::Western),
             FontRole::Symbol | FontRole::Emoji | FontRole::Unknown => None,
         };
 
@@ -1512,7 +1512,7 @@ mod tests {
         ])
         .unwrap();
 
-        let result = manager.shape(&request_with_role("A", FontRole::LatinText));
+        let result = manager.shape(&request_with_role("A", FontRole::WesternText));
 
         assert_eq!(result.face.resource_id(), "fira:1");
         assert_eq!(result.attempts.len(), 1);
@@ -1541,7 +1541,7 @@ mod tests {
         ));
         let latin = manager.shape(&request_with_role_and_style(
             "A",
-            FontRole::LatinText,
+            FontRole::WesternText,
             latin_style,
         ));
 

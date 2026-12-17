@@ -671,12 +671,12 @@ mod tests {
             ..
         } = input;
         let text = layout_input.content.text.clone();
-        // R0009 后多字 CjkText 会按字拆分 Cluster；此处使用 LatinText 构造单 cluster 含多字形的夹具。
+        // R0009 后多字 CjkText 会按字拆分 Cluster；此处使用 WesternText 构造单 cluster 含多字形的夹具。
         let request = FontBackendRequest::new(
             text.clone(),
             text_range(0, text.scalar_len().value()),
             layout_input.text_style.clone(),
-            FontRole::LatinText,
+            FontRole::WesternText,
         );
         let shaped = huozi.font_manager.shape(&request);
         let glyph_count = shaped.shaping.glyph_runs[0].glyphs.len();
@@ -766,7 +766,7 @@ mod tests {
             Text::from("-"),
             text_range(0, 1),
             layout_input.text_style.clone(),
-            FontRole::LatinText,
+            FontRole::WesternText,
         ));
         let hyphen_advance = hyphen.shaping.clusters[0].advance;
         let hyphen_glyphs = hyphen
