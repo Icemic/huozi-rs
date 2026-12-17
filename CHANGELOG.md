@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.29.0 (2026-12-17)
+
+### Chore
+
+ - <csr-id-76a10be49b3b55a153e5f49a5362f2df66c0c0ff/> upgrade tiqian to 0.11 and use WesternText role
+ - <csr-id-7051238d978ece17b5ae0492ef94c383dc10aafa/> upgrade egui dependencies to 0.38
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 2 commits contributed to the release.
+ - 9 days passed between releases.
+ - 2 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Upgrade tiqian to 0.11 and use WesternText role ([`76a10be`](https://github.com/Icemic/huozi-rs/commit/76a10be49b3b55a153e5f49a5362f2df66c0c0ff))
+    - Upgrade egui dependencies to 0.38 ([`7051238`](https://github.com/Icemic/huozi-rs/commit/7051238d978ece17b5ae0492ef94c383dc10aafa))
+</details>
+
 ## v0.28.0 (2026-12-08)
 
 ### Chore
@@ -21,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 2 commits contributed to the release.
+ - 3 commits contributed to the release.
  - 15 days passed between releases.
  - 2 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
@@ -33,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
+    - Release huozi v0.28.0 ([`9b38ccc`](https://github.com/Icemic/huozi-rs/commit/9b38cccbc086e8eeb4ea68b026b167bb154f9b7f))
     - Refresh locked dependency versions ([`dba8cd1`](https://github.com/Icemic/huozi-rs/commit/dba8cd1c014b385947fdbba8e1508ffe40d152db))
     - Optimize font backend cold paths ([`f54b866`](https://github.com/Icemic/huozi-rs/commit/f54b8666ebe901f7e71875ac0b47baf05ecce1fa))
 </details>
