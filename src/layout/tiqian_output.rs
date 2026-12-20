@@ -28,7 +28,7 @@ use crate::shape::{
 
 use super::color_space::{ColorSpace, get_color_value};
 use super::tiqian_input::HuoziSourceMap;
-use super::{Interaction, InteractionArea, SegmentGlyphSpan, Vertex};
+use super::{Interaction, InteractionArea, RichTextLayoutOutput, SegmentGlyphSpan, Vertex};
 
 /// 默认正文填充色，与 parser 的 `TextStyle` 默认值一致。
 const DEFAULT_FILL_ARGB: i32 = 0xFF1E_1E23_u32 as i32;
@@ -59,15 +59,28 @@ impl HuoziTiqianOutputAdapter {
     /// 把一段 Tiqian 布局结果转成绘制元素，并按 `row_offset`、`y_offset` 平移到文档坐标。
     ///
     /// 可见行只保留完整落入 `remaining_height` 的连续行；调用方应传入剩余的文档高度。
+    /// `source_map` 缺失时不输出来源 segment 映射，其余绘制与交互输出保持不变。
+    /// `default_paints` 在没有富文本 Text paint 层时作为正文文字绘制参数。
     pub(crate) fn adapt(
         huozi: &mut Huozi,
         result: &LayoutResult,
-        source_map: &HuoziSourceMap,
+        source_map: Option<&HuoziSourceMap>,
+        default_paints: &[RichTextPaint],
         color_space: &ColorSpace,
         row_offset: u32,
         y_offset: f32,
         remaining_height: f32,
     ) -> ParagraphOutput {
+        let empty_source_map;
+        let source_map = match source_map {
+            Some(source_map) => source_map,
+            None => {
+                empty_source_map = HuoziSourceMap {
+                    entries: Vec::new(),
+                };
+                &empty_source_map
+            }
+        };
         let positioned_clusters = positioned_clusters(result);
         let mut glyphs_by_cluster_range = HashMap::new();
         for glyph in result.glyph_runs.iter().flat_map(|run| &run.glyphs) {
@@ -120,7 +133,12 @@ impl HuoziTiqianOutputAdapter {
             {
                 let segment_id = source_segment_id(source_map, positioned.range);
                 let style = text_style_for_range(result, positioned.range, &mut text_style_cursor);
-                let paints = text_paints_for_range(result, positioned.range, &mut rich_text_cursor);
+                let paints = text_paints_for_range(
+                    result,
+                    positioned.range,
+                    &mut rich_text_cursor,
+                    default_paints,
+                );
 
                 for glyph in glyphs {
                     if glyph.id != 0 && glyph.bounds.is_none() {
@@ -163,7 +181,8 @@ impl HuoziTiqianOutputAdapter {
             let hyphen_range = TextRange::new(line.range.end() - 1, line.range.end());
             let hyphen_segment_id = source_segment_id(source_map, hyphen_range);
             let style = text_style_for_range(result, hyphen_range, &mut text_style_cursor);
-            let paints = text_paints_for_range(result, hyphen_range, &mut rich_text_cursor);
+            let paints =
+                text_paints_for_range(result, hyphen_range, &mut rich_text_cursor, default_paints);
             for glyph in &line.hyphen_glyphs {
                 if glyph.id != 0 && glyph.bounds.is_none() {
                     continue;
@@ -833,6 +852,24 @@ fn shape_paint(paints: &[RichTextPaint], color_space: &ColorSpace) -> ShapePaint
     }
 }
 
+/// 将段落输出字段组装为公开的文档级布局输出。
+pub(crate) fn build_layout_output(
+    glyphs: Vec<UnitVertices>,
+    glyph_segments: &[Option<SegmentId>],
+    interactions: Vec<Interaction>,
+    width: f32,
+    height: f32,
+) -> RichTextLayoutOutput {
+    let segment_glyph_spans = segment_glyph_spans(glyph_segments);
+    RichTextLayoutOutput {
+        glyphs,
+        segment_glyph_spans,
+        interactions,
+        width: width.max(0.0).round() as u32,
+        height: height.max(0.0).round() as u32,
+    }
+}
+
 /// 按输入 segment 收集每个 segment 在 `glyphs` 中占据的连续下标范围。
 pub(crate) fn segment_glyph_spans(glyph_segments: &[Option<SegmentId>]) -> Vec<SegmentGlyphSpan> {
     let mut spans = Vec::new();
@@ -1058,6 +1095,7 @@ fn text_paints_for_range<'a>(
     result: &'a LayoutResult,
     range: tiqian::core::geometry::TextRange,
     cursor: &mut usize,
+    default_paints: &'a [RichTextPaint],
 ) -> &'a [RichTextPaint] {
     while result
         .input
@@ -1077,7 +1115,7 @@ fn text_paints_for_range<'a>(
                 .iter()
                 .find(|layer| matches!(layer.kind, RichTextLayerKind::Text))
         })
-        .map_or(&[], |layer| layer.paints.as_slice())
+        .map_or(default_paints, |layer| layer.paints.as_slice())
 }
 
 fn glyph_vertices_for_glyph(

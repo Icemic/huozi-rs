@@ -154,6 +154,11 @@ impl Huozi {
         })
     }
 
+    /// 借出 tiqian 段落布局引擎，供站内编辑模块刷新区段布局。
+    pub(crate) fn layout_engine_mut(&mut self) -> &mut ParagraphLayoutEngine {
+        &mut self.layout_engine
+    }
+
     pub fn get_glyph_by_id(&mut self, face: &FontFaceId, glyph_id: u32) -> Glyph {
         let key = AtlasKey::ShapedGlyph {
             face: face.clone(),
@@ -579,7 +584,8 @@ mod tests {
         let output = HuoziTiqianOutputAdapter::adapt(
             &mut huozi,
             &layout_result,
-            &source_map,
+            Some(&source_map),
+            &[],
             &ColorSpace::SRGB,
             0,
             0.0,
@@ -706,7 +712,8 @@ mod tests {
         let output = HuoziTiqianOutputAdapter::adapt(
             &mut huozi,
             &layout_result,
-            &source_map,
+            Some(&source_map),
+            &[],
             &ColorSpace::SRGB,
             0,
             0.0,
@@ -803,7 +810,8 @@ mod tests {
         let output = HuoziTiqianOutputAdapter::adapt(
             &mut huozi,
             &layout_result,
-            &source_map,
+            Some(&source_map),
+            &[],
             &ColorSpace::SRGB,
             0,
             0.0,
@@ -884,7 +892,8 @@ mod tests {
         let output = HuoziTiqianOutputAdapter::adapt(
             &mut huozi,
             &layout_result,
-            &source_map,
+            Some(&source_map),
+            &[],
             &ColorSpace::SRGB,
             0,
             0.0,
@@ -897,6 +906,50 @@ mod tests {
         assert!(glyphs.is_empty());
         assert!(spans.is_empty());
         assert_eq!(height, 0.0);
+    }
+
+    #[test]
+    fn tiqian_output_accepts_missing_source_map_and_document_offsets() {
+        let font = include_bytes!("../resources/fonts/SourceHanSansSC-VF.otf");
+        let mut huozi = Huozi::new(vec![FontSource::new(font.to_vec())]).unwrap();
+        let style = HuoziTextStyle::default();
+        let input = HuoziTiqianInputAdapter::adapt(
+            &[TextSpan {
+                runs: vec![TextRun {
+                    text: "中".to_string(),
+                    style: style.clone(),
+                    source_range: SourceRange {
+                        segment_id: Some(SegmentId::Lite(11)),
+                        start: HuoziScalarOffset(0),
+                        end: HuoziScalarOffset(1),
+                    },
+                }],
+                span_id: None,
+            }],
+            &LayoutStyle::default(),
+            &style,
+        );
+        let layout_result = huozi.layout_engine.layout(input.layout_input);
+
+        let output = HuoziTiqianOutputAdapter::adapt(
+            &mut huozi,
+            &layout_result,
+            None,
+            &[],
+            &ColorSpace::SRGB,
+            5,
+            10.0,
+            f32::INFINITY,
+        );
+        let glyphs = output.glyphs;
+        let spans = crate::layout::tiqian_output::segment_glyph_spans(&output.glyph_segments);
+
+        assert_eq!(glyphs.len(), 1);
+        let glyph = text_vertices(&glyphs[0]);
+        assert_eq!(glyph.row, 5);
+        assert_eq!(glyph.col, 0);
+        assert_eq!(glyph.y, 10);
+        assert!(spans.is_empty());
     }
 
     /// 图集写入沿用字形路径的放置约定：按整格预留网格块，位图在块内居中。

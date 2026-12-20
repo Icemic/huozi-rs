@@ -2,7 +2,7 @@
 
 本文档描述当前 `huozi` crate 的实现与对外边界。
 
-**最后更新**：2026-09-29 ｜ **状态**：持续维护文档，随功能迭代同步更新
+**最后更新**：2026-12-20 ｜ **状态**：持续维护文档，随功能迭代同步更新
 
 ## 项目定位
 
@@ -33,7 +33,7 @@
 | 顶点二进制布局       | `bytemuck`                                                       |
 | GPU 示例             | 可选的 `wgpu` feature；示例还使用 `winit`、`egui` 与 `egui-wgpu` |
 
-默认 feature 为 `wgpu` 和 `charsets`。段落布局、字体后端、SDF 图集和顶点输出始终可用；`wgpu` 只为 `Vertex::desc()` 等 GPU 接口提供类型支持，`charsets` 控制预定义字符集模块。非默认 `woff` feature 使用 `wuff` 将 WOFF 和 WOFF2 解码为现有字体管线使用的 OpenType 字节。
+默认 feature 为 `wgpu`、`charsets` 和 `editing`。段落布局、字体后端、SDF 图集和顶点输出始终可用；`wgpu` 只为 `Vertex::desc()` 等 GPU 接口提供类型支持，`charsets` 控制预定义字符集模块，`editing` 转发到 tiqian 的 editing feature 并提供编辑能力入口。非默认 `woff` feature 使用 `wuff` 将 WOFF 和 WOFF2 解码为现有字体管线使用的 OpenType 字节。
 
 ## 分层架构
 
@@ -195,6 +195,14 @@ shadow → stroke → fill
 
 `DocumentBuilder` 依次布局 `ParsedText` 的每个段落：段落自身的坐标加上前面段落的累积高度与视觉行数后进入文档坐标，`row` 在整个文档内连续、不在段落边界重置。连续 `[br /]` 形成的空段占一行高度但没有绘制元素。每个段落继续使用各自的 `ParagraphStyleOverride`，每段独立调用 tiqian，不在 Huozi 中合并文本后重新模拟段落规则。
 
+### 7. 纯文本编辑层（`editing` feature）
+
+相关文件：`src/editing/plain.rs`、`src/editing/mod.rs`。
+
+`PlainEditor` 包装 tiqian `PlainEditor`，持有 huozi `TextStyle`、`LayoutStyle` 与正文 paint。编辑器不拥有 `Huozi`；需要布局或几何的交互方法接收 `&mut Huozi`，通过内部段落引擎按需刷新布局，连续移动与几何查询复用 tiqian 的缓存布局与交互索引。`TextStyle`、`LayoutStyle` 到 tiqian 文字/段落样式的转换复用 `src/layout/tiqian_input.rs` 的现有函数，宽度来自 `LayoutStyle.box_width`。
+
+`EditorLayout` 只读视图委托 tiqian 视图提供选区几何、光标几何、IME 候选区、复制文本与文本视图；`render` 通过 `HuoziTiqianOutputAdapter` 生成 `RichTextLayoutOutput`，使用 `TextStyle` 的填充、描边与阴影作为默认正文 paint，缺少来源映射时不输出来源 segment 映射。`LayoutStyle.box_height` 只在渲染时用于裁剪可见行，内部布局保留全部行供编辑查询。
+
 ## 核心数据与来源映射
 
 主数据流：
@@ -282,6 +290,18 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 
 `[br /]` 会在 `ParsedText` 中保留多个逻辑段落及后续段落样式，四个布局入口都布局全部段落；连续 `[br /]` 形成的空段占一行高度但没有绘制元素。
 
+### 纯文本编辑入口（`editing` feature）
+
+| API | 用途 |
+| --- | --- |
+| `editing::PlainEditor::new(text_style)` | 创建空纯文本编辑器，默认 `LayoutStyle`。 |
+| `PlainEditor::set_text_style` / `set_layout_style` / `set_width` | 更新文字样式、布局样式或宽度并标记布局待更新。 |
+| `PlainEditor::set_text` / `insert_or_replace_selection` / `delete*` / `set_compose` 等 | 纯状态编辑、删除与 IME 组合，不需要 `Huozi`。 |
+| `PlainEditor::move_*` / `select_*` / `extend_selection_to_point` 等 | 接收 `&mut Huozi`，内部刷新布局后执行光标移动与选区操作。 |
+| `PlainEditor::layout(&mut Huozi)` | 按需刷新后返回只读 `EditorLayout`。 |
+| `EditorLayout` | 提供 `result`、`interaction_index`、选区/光标几何、IME 候选区、复制文本与文本视图。 |
+| `EditorLayout::render(&mut Huozi, ColorSpace)` | 通过输出适配器生成当前视图的 `RichTextLayoutOutput`。 |
+
 ## 用户接入约定
 
 典型用户流程如下：
@@ -300,6 +320,7 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 | 目录或文件                | 职责                                                             |
 | ------------------------- | ---------------------------------------------------------------- |
 | `src/lib.rs`              | crate 模块声明与根级重导出。                                     |
+| `src/editing/`            | 纯文本编辑 `PlainEditor`、只读 `EditorLayout`、渲染接入与 tiqian 编辑类型重导出。 |
 | `src/huozi.rs`            | `Huozi` 生命周期、SDF atlas、LRU 缓存、形状模板与共享的图集写入入口。 |
 | `src/layout.rs`           | `Huozi` 的解析与布局公开入口、多段组合与空段占行。               |
 | `src/layout/`             | tiqian 输入输出适配、公开布局结果与交互区域、布局样式、顶点、颜色和来源映射。 |

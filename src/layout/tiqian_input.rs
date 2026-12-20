@@ -365,7 +365,7 @@ pub(crate) struct HuoziSourceMapEntry {
     pub(crate) source_range: SourceRange,
 }
 
-fn tiqian_text_style(style: &TextStyle) -> TiqianTextStyle {
+pub(crate) fn tiqian_text_style(style: &TextStyle) -> TiqianTextStyle {
     TiqianTextStyle::builder()
         .font_families(style.font_families.clone())
         .font_size(style.font_size as f32)
@@ -408,7 +408,7 @@ impl From<crate::parser::FontSynthesis> for TiqianFontSynthesis {
     }
 }
 
-fn paragraph_style(
+pub(crate) fn paragraph_style(
     layout_style: &LayoutStyle,
     initial_text_style: &TextStyle,
     override_style: &ParagraphStyleOverride,
@@ -638,7 +638,7 @@ impl From<DecorationKind> for TiqianDecorationKind {
     }
 }
 
-fn tiqian_paints(style: &TextStyle) -> Vec<RichTextPaint> {
+pub(crate) fn tiqian_paints(style: &TextStyle) -> Vec<RichTextPaint> {
     tiqian_paints_from_parts(
         &style.fill_color,
         style.stroke.as_ref(),

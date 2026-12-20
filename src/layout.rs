@@ -245,7 +245,8 @@ impl DocumentBuilder {
         let output = HuoziTiqianOutputAdapter::adapt(
             huozi,
             &result,
-            &input.source_map,
+            Some(&input.source_map),
+            &[],
             color_space,
             self.rows,
             self.height,
@@ -263,15 +264,13 @@ impl DocumentBuilder {
         self.interactions.extend(output.interactions);
     }
 
-    fn finish(mut self) -> RichTextLayoutOutput {
-        let segment_glyph_spans = self::tiqian_output::segment_glyph_spans(&self.glyph_segments);
-        self.glyph_segments.clear();
-        RichTextLayoutOutput {
-            glyphs: self.glyphs,
-            segment_glyph_spans,
-            interactions: self.interactions,
-            width: self.width.max(0.0).round() as u32,
-            height: self.height.max(0.0).round() as u32,
-        }
+    fn finish(self) -> RichTextLayoutOutput {
+        self::tiqian_output::build_layout_output(
+            self.glyphs,
+            &self.glyph_segments,
+            self.interactions,
+            self.width,
+            self.height,
+        )
     }
 }
