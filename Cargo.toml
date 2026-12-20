@@ -11,7 +11,8 @@ include = ["src/**/*", "Cargo.toml", "./README.md", "./README_EN.md", "LICENSE"]
 
 [features]
 charsets = []
-default = ["wgpu", "charsets"]
+default = ["wgpu", "charsets", "editing"]
+editing = ["tiqian/editing"]
 wgpu = ["dep:wgpu"]
 woff = ["dep:wuff"]
 
@@ -28,7 +29,7 @@ nom-language = {version = "0.1"}
 nom_locate_usv = {version = "5.1.0", features = ["runtime-dispatch-simd"]}
 serde = {version = "1", features = ["derive"]}
 skrifa = "0.49"
-tiqian = "0.11"
+tiqian = {version = "0.12", default-features = false, features = ["std"]}
 wgpu = {version = "30.0", optional = true}
 wuff = {version = "0.2.9", optional = true}
 
@@ -60,11 +61,13 @@ winit = {version = "0.30.13", features = ["android-game-activity"]}
 [[example]]
 name = "render"
 path = "examples/render/main.rs"
+required-features = ["editing"]
 
 [[example]]
 crate-type = ["cdylib"]
 name = "render-lib"
 path = "examples/render/main.rs"
+required-features = ["editing"]
 
 # [patch.crates-io]
-# tiqian = {path = "../tiqian-rs"}
+# tiqian = { path = "../tiqian-rs" }
