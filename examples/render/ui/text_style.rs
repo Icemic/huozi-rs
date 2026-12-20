@@ -30,9 +30,7 @@ pub fn render_text_style_ui(state: &mut State, ui: &mut egui::Ui) {
         ui.end_row();
 
         ui.label("Fill Color:");
-        if color_picker::color_picker_srgba(ui, &mut state.text_config.fill_color).changed() {
-            state.config_changed = true;
-        }
+        color_picker::color_picker_srgba(ui, &mut state.text_config.fill_color);
         ui.end_row();
 
         render_stroke_rows(state, ui);

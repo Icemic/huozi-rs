@@ -195,13 +195,25 @@ shadow → stroke → fill
 
 `DocumentBuilder` 依次布局 `ParsedText` 的每个段落：段落自身的坐标加上前面段落的累积高度与视觉行数后进入文档坐标，`row` 在整个文档内连续、不在段落边界重置。连续 `[br /]` 形成的空段占一行高度但没有绘制元素。每个段落继续使用各自的 `ParagraphStyleOverride`，每段独立调用 tiqian，不在 Huozi 中合并文本后重新模拟段落规则。
 
-### 7. 纯文本编辑层（`editing` feature）
+### 7. 编辑层（`editing` feature）
 
-相关文件：`src/editing/plain.rs`、`src/editing/mod.rs`。
+相关文件：`src/editing/plain.rs`、`src/editing/rich_document.rs`、`src/editing/rich_projection.rs`、`src/editing/rich_selection.rs`、`src/editing/rich_editor.rs`、`src/editing/rich_style.rs`、`src/editing/markup.rs`、`src/editing/mod.rs`。
 
 `PlainEditor` 包装 tiqian `PlainEditor`，持有 huozi `TextStyle`、`LayoutStyle` 与正文 paint。编辑器不拥有 `Huozi`；需要布局或几何的交互方法接收 `&mut Huozi`，通过内部段落引擎按需刷新布局，连续移动与几何查询复用 tiqian 的缓存布局与交互索引。`TextStyle`、`LayoutStyle` 到 tiqian 文字/段落样式的转换复用 `src/layout/tiqian_input.rs` 的现有函数，宽度来自 `LayoutStyle.box_width`。
 
 `EditorLayout` 只读视图委托 tiqian 视图提供选区几何、光标几何、IME 候选区、复制文本与文本视图；`render` 通过 `HuoziTiqianOutputAdapter` 生成 `RichTextLayoutOutput`，使用 `TextStyle` 的填充、描边与阴影作为默认正文 paint，缺少来源映射时不输出来源 segment 映射。`LayoutStyle.box_height` 只在渲染时用于裁剪可见行，内部布局保留全部行供编辑查询。
+
+富文本文档模型由 `RichDocument` / `RichParagraph` 组成：每段保存显示文本、段落样式覆盖、非重叠样式 run、独立范围语义与行内对象范围。`from_parsed_text` 将标签解析结果展开为扁平模型，`replace_range`、`split_at` 与 `append` 同步映射样式、范围与对象。内部投影把段落重建为嵌套 builder scope 与样式区块，并复用 `with_inline_scope` 等输入转换。
+
+`RichDocument::to_markup` 将扁平模型规范序列化为默认 `[` `]` 标记文本：正文转义开闭符号，属性按需加引号并转义，颜色优先输出十六进制并在无法无损往返时使用 `color(srgb r g b / a)`，数字使用可往返的十进制格式。文字样式相对初始样式输出差量，`InlineCode` 的文字样式差量置于 `code` 外层包裹，`code` 标签自身只输出背景属性，正文相对 parser 的继承值补充冲突字段差量。序列化与布局投影共享范围树和文本游标。范围按包含关系与 `order` 重建嵌套树，输出全部范围语义与属性；交叉范围按投影策略忽略并记录 warn；行内对象输出 `[object ... /]`；段落之间输出 `[br ... /]` 与段落样式覆盖属性。
+
+`rich_style` 模块在扁平模型上提供样式命令与选区状态查询：`update_text_style_range`、`clear_text_style_field_range`、`clear_text_style_range` 对选区按段落裁剪，在选区边界与 `InlineCode` 边界拆分 style run，按继承样式恢复并合并相邻同样式片段；`set_scope_range` 与 `remove_scope_range` 在边界处按需拆分 span 后添加或移除指定类别范围，新范围分配文档级 `order`，保持层状嵌套且不删除无关范围与行内对象；`clear_scope_range` 移除范围内全部范围语义并裁剪保留跨出选区的片段，`has_local_formatting` 判断目标范围是否存在局部文字样式或范围语义。折叠光标优先命中同类别最内层 span，其次命中局部样式 run 或最内层已有 span；普通未格式化文本与空段落返回无目标。选区边界切入对象替代文本时扩展到对象边界，添加 ruby/bopomofo 时跳过含对象的目标段，保持已有内容。`StyleState` 与 `StyleValueState<T>` 区分禁用、未激活、激活、混合与属性值状态；投影对稀疏 style run 使用当前范围继承样式填充未覆盖文字。
+
+`RichTextEditor` 提供文档级富文本编辑：文档坐标由各段显示文本与一个虚拟段落分隔符组成，支持跨段移动、选择、复制与删除、段落拆分合并。每个段落缓存 `LayoutResult`、`LayoutInteractionIndex`、高度、宽度、`y_offset`、`row_offset` 与脏标记，编辑只重排受影响段落并按缓存高度重算后续段落位置。`DocumentSelection` 保存文档级 anchor/focus、粒度与 `h_pos`；单段操作复用 tiqian `Cursor` / `Selection` / `LayoutInteractionIndex`，跨段操作由编辑器组合。插入与删除经范围替换继承样式与范围；IME preedit 以投影副本 overlay、下划线 layer 与 source boundary 实现，不修改文档模型。`set_document` 用于替换文档并保留布局样式、约束选区；样式命令与状态查询委托文档层，只把实际修改的段落标记为待更新并刷新布局，命令与查询复用偏移表并二分定位目标段，无变化的样式命令保留文档代号和缓存，`clear_local_formatting` 同时清除局部文字样式与全部范围语义，`document_revision` 记录内容与样式修改供原始标记同步防止循环。`RichEditorLayout` 提供按段落的布局/几何访问、文档级选区与光标几何、IME 候选区、复制投影和基于缓存布局的 `render` 输出；只有 `render` 访问图集与 SDF 顶点。
+
+官方渲染示例 `examples/render` 提供富文本与纯文本两种编辑模式（`F1` 切换）：富文本模式使用 `RichTextEditor`，底部面板包含原始标记文本编辑区与工具栏，原始文本修改后解析更新预览，预览或工具栏修改后规范写回标记文本并用文档修改代号防止循环；工具栏覆盖文字样式、范围语义、装饰、注音、链接、行内盒与描边/阴影参数，按钮状态随选区变化，参数输入在选区或文档代号变化时回填统一属性值。纯文本模式使用 `PlainEditor`。示例负责把画布指针、键盘与 IME 事件映射到编辑器，通过 egui 平台输出统一设置画布与文本控件的 IME 状态。选区和光标使用前景层绘制，按光标位置调整滚动。
+
+`RichDocument::to_markup` 的可表达范围沿用追加式标签语法。首段非默认段落覆盖无法写回，继承的字体族、描边与阴影也无法局部移除，此时记录警告并保留可表达部分。行内代码背景与文字的独立描边/阴影同样受此限制。开发构建暂用 `../tiqian-rs` path patch，发布前需更新到包含 editing 的 tiqian 版本并移除 patch。
 
 ## 核心数据与来源映射
 
@@ -290,7 +302,9 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 
 `[br /]` 会在 `ParsedText` 中保留多个逻辑段落及后续段落样式，四个布局入口都布局全部段落；连续 `[br /]` 形成的空段占一行高度但没有绘制元素。
 
-### 纯文本编辑入口（`editing` feature）
+多段组合时，背景、线条、装饰、注音与行内对象的纵向坐标都会加上当前段落的文档 `y` 偏移，与正文 glyph 的文档坐标保持一致。
+
+### 编辑入口（默认开启、可关闭的 `editing` feature）
 
 | API | 用途 |
 | --- | --- |
@@ -301,6 +315,28 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 | `PlainEditor::layout(&mut Huozi)` | 按需刷新后返回只读 `EditorLayout`。 |
 | `EditorLayout` | 提供 `result`、`interaction_index`、选区/光标几何、IME 候选区、复制文本与文本视图。 |
 | `EditorLayout::render(&mut Huozi, ColorSpace)` | 通过输出适配器生成当前视图的 `RichTextLayoutOutput`。 |
+| `RichDocument` / `RichParagraph` | 扁平富文本文档模型：显示文本、段落样式覆盖、`RichStyleRun`、`RichSpan`、`RichInlineObject`。 |
+| `RichDocument::from_parsed_text` | 把 `ParsedText` 展开为显示文本坐标的扁平模型。 |
+| `RichDocument::to_markup` | 将扁平模型规范序列化为默认 `[` `]` 标记文本，保持语义往返与布局等价。 |
+| `RichDocument::update_text_style_range` / `clear_text_style_*` | 按选区或折叠光标目标变换、清除文字样式字段并恢复继承样式。 |
+| `RichDocument::clear_scope_range` / `has_local_formatting` | 清除范围内全部范围语义并裁剪保留跨出选区的片段；判断目标范围是否存在局部样式或范围语义。 |
+| `RichDocument::set_scope_range` / `remove_scope_range` | 添加、替换或移除范围语义，维护层状嵌套与文档级范围顺序。 |
+| `RichDocument::text_style_*_state` / `scope_*_state` | 查询选区或折叠光标目标的开关状态与属性值状态。 |
+| `TextStyleField` / `ScopeKey` / `StyleState` / `StyleValueState<T>` | 样式命令字段、范围类别与工具栏状态类型。 |
+| `RichParagraph::replace_range` / `split_at` / `append` | 范围替换、段落拆分与合并，并映射样式、范围与行内对象。 |
+| `RichTextEditor::new` / `from_paragraph` / `from_document` | 创建单段或多段富文本编辑器，支持文档级跨段交互。 |
+| `RichTextEditor::set_document` / `document_revision` | 替换文档并保留布局样式、约束选区；读取文档修改代号。 |
+| `RichTextEditor::set_layout_style` / `set_paragraph_style` | 更新布局样式或活动段落样式并标记对应段落待更新。 |
+| `RichTextEditor::update_text_style` / `clear_text_style*` / `clear_local_formatting` / `set_scope` / `remove_scope` / `toggle_scope` | 在当前选区或折叠光标目标上调用样式命令，只刷新受影响段落；`clear_local_formatting` 同时清除局部文字样式与范围语义。 |
+| `RichTextEditor::text_style_*_state` / `scope_*_state` | 查询当前选区或折叠光标目标的工具栏状态与属性值。 |
+| `DocumentCursor` / `DocumentSelection` | 文档级光标与选区：文档 scalar offset、`Affinity`、粒度、锚点范围与 `h_pos`。 |
+| `RichTextEditor::move_*` / `select_*` / `extend_selection_to_point` | 文档级移动、选择与扩展，支持跨段落；组合期间禁用。 |
+| `RichTextEditor::insert_or_replace_selection` / `delete*` | 编辑文本与行内对象，支持跨段替换与合并，自动继承样式与范围并刷新布局。 |
+| `RichTextEditor::insert_paragraph_break` | 拆分当前段落并继承段落样式覆盖。 |
+| `RichTextEditor::set_compose` / `clear_compose` / `finish_compose` | IME preedit overlay 更新、取消与提交。 |
+| `RichTextEditor::layout(&mut Huozi)` | 刷新脏段落并返回只读 `RichEditorLayout`。 |
+| `RichEditorLayout` | 提供按段落布局/位置、文档级选区/光标几何、IME 候选区、复制投影与活动段落宽高。 |
+| `RichEditorLayout::render(&mut Huozi, ColorSpace)` | 从缓存段落布局生成带文档级行列、y 偏移与可见行裁剪的 `RichTextLayoutOutput`。 |
 
 ## 用户接入约定
 
@@ -320,7 +356,7 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 | 目录或文件                | 职责                                                             |
 | ------------------------- | ---------------------------------------------------------------- |
 | `src/lib.rs`              | crate 模块声明与根级重导出。                                     |
-| `src/editing/`            | 纯文本编辑 `PlainEditor`、只读 `EditorLayout`、渲染接入与 tiqian 编辑类型重导出。 |
+| `src/editing/`            | 纯文本编辑器与只读视图、富文本文档模型/投影/标记序列化/样式命令/多段编辑核心、渲染接入与 tiqian 编辑类型重导出。 |
 | `src/huozi.rs`            | `Huozi` 生命周期、SDF atlas、LRU 缓存、形状模板与共享的图集写入入口。 |
 | `src/layout.rs`           | `Huozi` 的解析与布局公开入口、多段组合与空段占行。               |
 | `src/layout/`             | tiqian 输入输出适配、公开布局结果与交互区域、布局样式、顶点、颜色和来源映射。 |
@@ -330,7 +366,7 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 | `src/sdf.rs`              | 带符号距离场及距离变换实现。                                     |
 | `src/glyph_vertices.rs`   | 绘制元素 enum、文字顶点与图形顶点组。                           |
 | `src/shape/`              | 形状模板生成与缓存、图形定形与切段、图元构造。                   |
-| `examples/render/`        | WGPU、egui、winit 的渲染接入示例：取可见前缀、按绘制层拼顶点、上传纹理与调试面板。 |
+| `examples/render/`        | WGPU、egui、winit 的渲染接入示例：可见前缀、顶点组装、纹理上传、调试面板、富文本双视图与工具栏、纯文本编辑模式。 |
 | `examples/texture.rs`     | atlas 导出和冷缓存性能测量示例。                                 |
 
 ## 验证边界

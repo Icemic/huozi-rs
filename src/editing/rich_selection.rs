@@ -144,10 +144,7 @@ pub(crate) struct DocumentOffsets {
 
 impl DocumentOffsets {
     pub(crate) fn new(paragraphs: &[RichParagraph]) -> Self {
-        let lengths = paragraphs
-            .iter()
-            .map(RichParagraph::scalar_len)
-            .collect();
+        let lengths = paragraphs.iter().map(RichParagraph::scalar_len).collect();
         Self::from_lengths(lengths)
     }
 
@@ -192,9 +189,7 @@ impl DocumentOffsets {
             cursor += length.value() + 1;
         }
         self.total = match (self.starts.last(), self.lengths.last()) {
-            (Some(start), Some(length)) => {
-                ScalarOffset::new(start.value() + length.value())
-            }
+            (Some(start), Some(length)) => ScalarOffset::new(start.value() + length.value()),
             _ => ScalarOffset::ZERO,
         };
     }
@@ -228,16 +223,12 @@ impl DocumentOffsets {
 
     pub(crate) fn locate(&self, offset: ScalarOffset) -> (usize, ScalarOffset) {
         let index = self.paragraph_at(offset);
-        let local = (offset.min(self.total) - self.start(index))
-            .clamp(0, self.length(index).value());
+        let local =
+            (offset.min(self.total) - self.start(index)).clamp(0, self.length(index).value());
         (index, ScalarOffset::new(local))
     }
 
-    pub(crate) fn to_document(
-        &self,
-        paragraph_index: usize,
-        local: ScalarOffset,
-    ) -> ScalarOffset {
+    pub(crate) fn to_document(&self, paragraph_index: usize, local: ScalarOffset) -> ScalarOffset {
         ScalarOffset::new(self.start(paragraph_index).value() + local.value())
     }
 }

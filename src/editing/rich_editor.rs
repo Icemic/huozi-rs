@@ -15,13 +15,14 @@ use crate::Huozi;
 use crate::layout::tiqian_input::{paragraph_style, tiqian_text_style};
 use crate::layout::tiqian_output::{HuoziTiqianOutputAdapter, build_layout_output};
 use crate::layout::{ColorSpace, LayoutStyle, RichTextLayoutOutput};
-use crate::parser::{ParagraphStyleOverride, TextStyle};
+use crate::parser::{InlineScopeKind, ParagraphStyleOverride, TextStyle};
 
 use super::rich_document::{RichDocument, RichParagraph};
 use super::rich_projection::project_paragraph;
 use super::rich_selection::{
     DocumentCursor, DocumentOffsets, DocumentSelection, DocumentSelectionGranularity,
 };
+use super::rich_style::{ScopeKey, StyleState, StyleValueState, TextStyleField};
 
 /// 富文本文档编辑器与段落布局缓存。
 pub struct RichTextEditor {
@@ -34,6 +35,8 @@ pub struct RichTextEditor {
     compose: Option<ComposeState>,
     show_cursor: bool,
     generation: Generation,
+    /// 文档内容或样式修改代号；仅选择移动不改变该值。
+    document_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,6 +140,7 @@ impl RichTextEditor {
             compose: None,
             show_cursor: true,
             generation: Generation::default(),
+            document_revision: 0,
         }
     }
 
@@ -167,6 +171,11 @@ impl RichTextEditor {
         self.generation
     }
 
+    /// 文档内容或样式修改代号；仅移动选区与布局样式变化不递增。
+    pub fn document_revision(&self) -> u64 {
+        self.document_revision
+    }
+
     pub fn is_composing(&self) -> bool {
         self.compose.is_some()
     }
@@ -190,11 +199,220 @@ impl RichTextEditor {
         let Some(paragraph) = self.document.paragraphs.get_mut(self.active_paragraph) else {
             return;
         };
+        if paragraph.paragraph_style == style {
+            return;
+        }
         paragraph.paragraph_style = style;
         if let Some(layout) = self.layouts.get_mut(self.active_paragraph) {
             layout.dirty = true;
         }
+        self.document_revision = self.document_revision.wrapping_add(1);
         self.generation.bump();
+    }
+
+    /// 替换编辑器文档，保留 `LayoutStyle` 与当前选区的受限位置。
+    pub fn set_document(&mut self, mut document: RichDocument) {
+        if document.paragraphs.is_empty() {
+            log::warn!("rich text editor document has no paragraphs; inserting empty paragraph");
+            document.paragraphs.push(RichParagraph::default());
+        }
+        self.document = document;
+        self.compose = None;
+        self.show_cursor = true;
+        self.layouts = self
+            .document
+            .paragraphs
+            .iter()
+            .map(|paragraph| {
+                placeholder_layout(
+                    paragraph,
+                    &self.layout_style,
+                    &self.document.initial_text_style,
+                )
+            })
+            .collect();
+        self.offsets = DocumentOffsets::new(&self.document.paragraphs);
+        let total = self.offsets.total();
+        let anchor_offset = self.selection.anchor().offset().min(total);
+        let focus_offset = self.selection.focus().offset().min(total);
+        let anchor = DocumentCursor::new(anchor_offset, self.selection.anchor().affinity());
+        let focus = DocumentCursor::new(focus_offset, self.selection.focus().affinity());
+        self.selection = DocumentSelection::new(anchor, focus);
+        self.active_paragraph = self.offsets.paragraph_at(focus_offset);
+        self.document_revision = self.document_revision.wrapping_add(1);
+        self.generation.bump();
+    }
+
+    /// 当前选区或折叠光标位置是否存在可操作的文字样式目标。
+    pub fn has_text_style_target(&self) -> bool {
+        self.document
+            .target_range(&self.offsets, self.selection.text_range(), None)
+            .is_some()
+    }
+
+    /// 当前选区或折叠光标目标上的文字样式开关状态。
+    pub fn text_style_state(&self, predicate: impl Fn(&TextStyle) -> bool) -> StyleState {
+        self.document.text_style_state_with_offsets(
+            &self.offsets,
+            self.selection.text_range(),
+            predicate,
+        )
+    }
+
+    /// 当前选区或折叠光标目标上的文字样式字段值状态。
+    pub fn text_style_value_state<T: PartialEq>(
+        &self,
+        extract: impl Fn(&TextStyle) -> T,
+    ) -> StyleValueState<T> {
+        self.document.text_style_value_state_with_offsets(
+            &self.offsets,
+            self.selection.text_range(),
+            extract,
+        )
+    }
+
+    /// 当前选区或折叠光标目标上的范围语义开关状态。
+    pub fn scope_state(&self, key: ScopeKey) -> StyleState {
+        self.document
+            .scope_state_with_offsets(&self.offsets, self.selection.text_range(), key)
+    }
+
+    /// 当前选区或折叠光标目标上的范围语义属性值状态。
+    pub fn scope_value_state<T: PartialEq>(
+        &self,
+        key: ScopeKey,
+        extract: impl Fn(&InlineScopeKind) -> T,
+    ) -> StyleValueState<T> {
+        self.document.scope_value_state_with_offsets(
+            &self.offsets,
+            self.selection.text_range(),
+            key,
+            extract,
+        )
+    }
+
+    /// 对当前选区或折叠光标目标应用文字样式变换。
+    pub fn update_text_style(
+        &mut self,
+        huozi: &mut Huozi,
+        mut update: impl FnMut(&mut TextStyle),
+    ) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let affected = self.document.transform_text_style_range(
+            &self.offsets,
+            self.selection.text_range(),
+            |style, _| update(style),
+        );
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 清除当前选区或折叠光标目标上的指定文字样式字段覆盖。
+    pub fn clear_text_style_field(&mut self, huozi: &mut Huozi, field: TextStyleField) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let affected = self.document.transform_text_style_range(
+            &self.offsets,
+            self.selection.text_range(),
+            |style, inherited| {
+                field.restore(style, inherited);
+            },
+        );
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 清除当前选区或折叠光标目标上的全部局部文字样式。
+    pub fn clear_text_style(&mut self, huozi: &mut Huozi) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let affected = self.document.transform_text_style_range(
+            &self.offsets,
+            self.selection.text_range(),
+            TextStyle::clone_from,
+        );
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 清除当前选区或折叠光标目标上的局部文字样式与全部范围语义。
+    pub fn clear_local_formatting(&mut self, huozi: &mut Huozi) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let range = self.selection.text_range();
+        let Some(target) = self.document.target_range(&self.offsets, range, None) else {
+            return false;
+        };
+        let mut affected =
+            self.document
+                .transform_text_style_range(&self.offsets, target, TextStyle::clone_from);
+        affected.extend(
+            self.document
+                .mutate_scope_range(&self.offsets, target, None, None),
+        );
+        affected.sort_unstable();
+        affected.dedup();
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 当前选区或折叠光标目标内是否存在局部文字样式或范围语义。
+    pub fn has_local_formatting(&self) -> bool {
+        self.document
+            .has_local_formatting_with_offsets(&self.offsets, self.selection.text_range())
+    }
+
+    /// 在当前选区或折叠光标目标上添加或替换范围语义。
+    pub fn set_scope(&mut self, huozi: &mut Huozi, kind: InlineScopeKind) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let affected = self.document.mutate_scope_range(
+            &self.offsets,
+            self.selection.text_range(),
+            Some(ScopeKey::of(&kind)),
+            Some(&kind),
+        );
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 从当前选区或折叠光标目标移除指定类别范围语义。
+    pub fn remove_scope(&mut self, huozi: &mut Huozi, key: ScopeKey) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let affected = self.document.mutate_scope_range(
+            &self.offsets,
+            self.selection.text_range(),
+            Some(key),
+            None,
+        );
+        self.finish_style_command(huozi, affected)
+    }
+
+    /// 切换范围语义：当前全部覆盖时移除，否则添加或替换。
+    pub fn toggle_scope(&mut self, huozi: &mut Huozi, kind: InlineScopeKind) -> bool {
+        match self.scope_state(ScopeKey::of(&kind)) {
+            StyleState::Active => self.remove_scope(huozi, ScopeKey::of(&kind)),
+            StyleState::Inactive | StyleState::Mixed => self.set_scope(huozi, kind),
+            StyleState::Disabled => false,
+        }
+    }
+
+    fn finish_style_command(&mut self, huozi: &mut Huozi, affected: Vec<usize>) -> bool {
+        if affected.is_empty() {
+            return false;
+        }
+        for index in affected {
+            if let Some(layout) = self.layouts.get_mut(index) {
+                layout.dirty = true;
+            }
+        }
+        self.document_revision = self.document_revision.wrapping_add(1);
+        self.generation.bump();
+        self.refresh_layout(huozi);
+        true
     }
 
     /// 按需刷新所有脏段落的布局缓存。
@@ -323,7 +541,8 @@ impl RichTextEditor {
             cursor.affinity(),
         );
         DocumentCursor::new(
-            self.offsets.to_document(paragraph_index, local_cursor.offset()),
+            self.offsets
+                .to_document(paragraph_index, local_cursor.offset()),
             local_cursor.affinity(),
         )
     }
@@ -331,9 +550,12 @@ impl RichTextEditor {
     fn normalize_selection(&self, selection: DocumentSelection) -> DocumentSelection {
         let anchor = self.normalize_document_cursor(selection.anchor());
         let focus = self.normalize_document_cursor(selection.focus());
-        let base = selection
-            .base_range()
-            .map(|[start, end]| [self.normalize_document_cursor(start), self.normalize_document_cursor(end)]);
+        let base = selection.base_range().map(|[start, end]| {
+            [
+                self.normalize_document_cursor(start),
+                self.normalize_document_cursor(end),
+            ]
+        });
         DocumentSelection::with_granularity_base(
             anchor,
             focus,
@@ -358,8 +580,7 @@ impl RichTextEditor {
 
     fn doc_cursor_from_local(&self, paragraph_index: usize, cursor: Cursor) -> DocumentCursor {
         DocumentCursor::new(
-            self.offsets
-                .to_document(paragraph_index, cursor.offset()),
+            self.offsets.to_document(paragraph_index, cursor.offset()),
             cursor.affinity(),
         )
     }
@@ -512,9 +733,7 @@ impl RichTextEditor {
     }
 
     pub fn select_down(&mut self, huozi: &mut Huozi) {
-        self.update_selection(huozi, |editor| {
-            editor.move_line(&editor.selection, 1, true)
-        });
+        self.update_selection(huozi, |editor| editor.move_line(&editor.selection, 1, true));
     }
 
     pub fn select_to_line_start(&mut self, huozi: &mut Huozi) {
@@ -557,10 +776,7 @@ impl RichTextEditor {
 
     pub fn select_all(&mut self, huozi: &mut Huozi) {
         self.update_selection(huozi, |editor| {
-            editor.select_document_range(TextRange::new(
-                ScalarOffset::ZERO,
-                editor.offsets.total(),
-            ))
+            editor.select_document_range(TextRange::new(ScalarOffset::ZERO, editor.offsets.total()))
         });
     }
 
@@ -573,15 +789,11 @@ impl RichTextEditor {
     }
 
     pub fn select_line_at_point(&mut self, huozi: &mut Huozi, x: f32, y: f32) {
-        self.update_selection(huozi, |editor| {
-            editor.line_selection_at_point(x, y, false)
-        });
+        self.update_selection(huozi, |editor| editor.line_selection_at_point(x, y, false));
     }
 
     pub fn select_hard_line_at_point(&mut self, huozi: &mut Huozi, x: f32, y: f32) {
-        self.update_selection(huozi, |editor| {
-            editor.line_selection_at_point(x, y, true)
-        });
+        self.update_selection(huozi, |editor| editor.line_selection_at_point(x, y, true));
     }
 
     pub fn extend_selection_to_point(&mut self, huozi: &mut Huozi, x: f32, y: f32) {
@@ -624,10 +836,10 @@ impl RichTextEditor {
         let (paragraph_index, local_cursor) = self.local_cursor_for(focus);
         let layout = &self.layouts[paragraph_index];
         let text_len = layout.result.input.content.text.scalar_len();
-        let normalized = layout
-            .interaction
-            .text
-            .coerce_offset(local_cursor.offset().min(text_len), SourceBoundaryBias::Nearest);
+        let normalized = layout.interaction.text.coerce_offset(
+            local_cursor.offset().min(text_len),
+            SourceBoundaryBias::Nearest,
+        );
         let boundaries = layout.interaction.text.unit_boundaries();
         let next = boundaries.partition_point(|&boundary| boundary <= normalized);
         let local_range = boundaries
@@ -639,7 +851,8 @@ impl RichTextEditor {
         let paragraph_len = self.offsets.length(paragraph_index);
         if let Some(local_range) = local_range {
             let range = TextRange::new(
-                self.offsets.to_document(paragraph_index, local_range.start()),
+                self.offsets
+                    .to_document(paragraph_index, local_range.start()),
                 self.offsets.to_document(paragraph_index, local_range.end()),
             );
             self.replace_range_caret(huozi, range, "", focus.affinity(), false);
@@ -669,10 +882,10 @@ impl RichTextEditor {
         let (paragraph_index, local_cursor) = self.local_cursor_for(focus);
         let layout = &self.layouts[paragraph_index];
         let text_len = layout.result.input.content.text.scalar_len();
-        let normalized = layout
-            .interaction
-            .text
-            .coerce_offset(local_cursor.offset().min(text_len), SourceBoundaryBias::Nearest);
+        let normalized = layout.interaction.text.coerce_offset(
+            local_cursor.offset().min(text_len),
+            SourceBoundaryBias::Nearest,
+        );
         let boundaries = layout.interaction.text.unit_boundaries();
         let count = boundaries.partition_point(|&boundary| boundary < normalized);
         let local_range = count
@@ -684,7 +897,8 @@ impl RichTextEditor {
         let doc_cursor_offset = self.offsets.to_document(paragraph_index, normalized);
         if let Some(local_range) = local_range {
             let range = TextRange::new(
-                self.offsets.to_document(paragraph_index, local_range.start()),
+                self.offsets
+                    .to_document(paragraph_index, local_range.start()),
                 self.offsets.to_document(paragraph_index, local_range.end()),
             );
             self.replace_range_caret(huozi, range, "", Affinity::Downstream, false);
@@ -712,10 +926,10 @@ impl RichTextEditor {
         let (paragraph_index, local_cursor) = self.local_cursor_for(focus);
         let layout = &self.layouts[paragraph_index];
         let text_len = layout.result.input.content.text.scalar_len();
-        let normalized = layout
-            .interaction
-            .text
-            .coerce_offset(local_cursor.offset().min(text_len), SourceBoundaryBias::Nearest);
+        let normalized = layout.interaction.text.coerce_offset(
+            local_cursor.offset().min(text_len),
+            SourceBoundaryBias::Nearest,
+        );
         let end = layout.interaction.text.next_word_offset(normalized);
         let doc_cursor_offset = self.offsets.to_document(paragraph_index, normalized);
         let paragraph_len = self.offsets.length(paragraph_index);
@@ -751,10 +965,10 @@ impl RichTextEditor {
         let (paragraph_index, local_cursor) = self.local_cursor_for(focus);
         let layout = &self.layouts[paragraph_index];
         let text_len = layout.result.input.content.text.scalar_len();
-        let normalized = layout
-            .interaction
-            .text
-            .coerce_offset(local_cursor.offset().min(text_len), SourceBoundaryBias::Nearest);
+        let normalized = layout.interaction.text.coerce_offset(
+            local_cursor.offset().min(text_len),
+            SourceBoundaryBias::Nearest,
+        );
         let start = layout.interaction.text.previous_word_offset(normalized);
         let doc_cursor_offset = self.offsets.to_document(paragraph_index, normalized);
         if start < normalized {
@@ -796,7 +1010,9 @@ impl RichTextEditor {
         self.layouts.insert(paragraph_index + 1, placeholder);
         self.layouts[paragraph_index].dirty = true;
         self.offsets.update_length(paragraph_index, left_len);
-        self.offsets.insert_paragraph(paragraph_index + 1, right_len);
+        self.offsets
+            .insert_paragraph(paragraph_index + 1, right_len);
+        self.document_revision = self.document_revision.wrapping_add(1);
         self.generation.bump();
         self.refresh_layout(huozi);
         let new_offset = self.offsets.start(paragraph_index + 1);
@@ -842,11 +1058,7 @@ impl RichTextEditor {
         self.set_collapsed_doc_selection(offset, affinity);
     }
 
-    fn replace_document_range_model(
-        &mut self,
-        range: TextRange,
-        replacement: &str,
-    ) -> TextRange {
+    fn replace_document_range_model(&mut self, range: TextRange, replacement: &str) -> TextRange {
         let outcome = replace_document_range_in(
             &mut self.document.paragraphs,
             &mut self.offsets,
@@ -863,15 +1075,11 @@ impl RichTextEditor {
         if let Some(layout) = self.layouts.get_mut(outcome.first_paragraph) {
             layout.dirty = true;
         }
+        self.document_revision = self.document_revision.wrapping_add(1);
         outcome.inserted
     }
 
-    pub fn set_compose(
-        &mut self,
-        huozi: &mut Huozi,
-        text: &str,
-        cursor: Option<(usize, usize)>,
-    ) {
+    pub fn set_compose(&mut self, huozi: &mut Huozi, text: &str, cursor: Option<(usize, usize)>) {
         if text.is_empty() {
             self.clear_compose(huozi);
             return;
@@ -959,17 +1167,14 @@ impl RichTextEditor {
                 )
             } else {
                 ScalarOffset::new(
-                    effective_len.value() - single.base_local_range.length()
-                        + preedit_len.value(),
+                    effective_len.value() - single.base_local_range.length() + preedit_len.value(),
                 )
             };
             self.offsets
                 .update_length(single.paragraph_index, new_effective_len);
             let underline_local = TextRange::new(
                 single.base_local_range.start(),
-                ScalarOffset::new(
-                    single.base_local_range.start().value() + preedit_len.value(),
-                ),
+                ScalarOffset::new(single.base_local_range.start().value() + preedit_len.value()),
             );
             if let Some(layout) = self.layouts.get_mut(single.paragraph_index) {
                 layout.dirty = true;
@@ -996,8 +1201,7 @@ impl RichTextEditor {
                         + preedit_scalar_at_byte(text, start_byte).value(),
                 ),
                 ScalarOffset::new(
-                    compose_range.start().value()
-                        + preedit_scalar_at_byte(text, end_byte).value(),
+                    compose_range.start().value() + preedit_scalar_at_byte(text, end_byte).value(),
                 ),
             ),
             None => (compose_range.start(), compose_range.start()),
@@ -1321,8 +1525,8 @@ impl RichTextEditor {
         let anchor = self.doc_cursor_from_local(paragraph_index, selection.anchor());
         let focus = self.doc_cursor_from_local(paragraph_index, selection.focus());
         let granularity = selection.granularity();
-        let base = (granularity != DocumentSelectionGranularity::Cluster)
-            .then_some([anchor, focus]);
+        let base =
+            (granularity != DocumentSelectionGranularity::Cluster).then_some([anchor, focus]);
         DocumentSelection::with_granularity_base(anchor, focus, granularity, base, None)
     }
 
@@ -1374,8 +1578,7 @@ impl RichTextEditor {
                         local_y,
                     )
                 };
-                let target_start =
-                    self.doc_cursor_from_local(paragraph_index, target.anchor());
+                let target_start = self.doc_cursor_from_local(paragraph_index, target.anchor());
                 let target_end = self.doc_cursor_from_local(paragraph_index, target.focus());
                 let base = selection
                     .base_range()
@@ -1462,10 +1665,7 @@ impl RichTextEditor {
                 let layout = &self.layouts[paragraph_index];
                 let boxes = layout.interaction.selection_boxes(
                     &layout.result,
-                    TextRange::new(
-                        ScalarOffset::new(local_start),
-                        ScalarOffset::new(local_end),
-                    ),
+                    TextRange::new(ScalarOffset::new(local_start), ScalarOffset::new(local_end)),
                 );
                 for rect in boxes {
                     push_merged_rect(&mut rects, shift_vertical(rect, layout.y_offset));
@@ -1574,10 +1774,7 @@ impl RichTextEditor {
             if local_start < local_end {
                 let copy = get_text_for_copy(
                     &self.layouts[paragraph_index].result,
-                    TextRange::new(
-                        ScalarOffset::new(local_start),
-                        ScalarOffset::new(local_end),
-                    ),
+                    TextRange::new(ScalarOffset::new(local_start), ScalarOffset::new(local_end)),
                 );
                 out.push_str(copy.as_str());
             }
@@ -1603,10 +1800,12 @@ impl RichTextEditor {
             let local_end = end.min(paragraph_end) - paragraph_start;
             if local_start < local_end {
                 let result = &self.layouts[paragraph_index].result;
-                out.push_str(result.input.content.text.slice_offsets(
-                    ScalarOffset::new(local_start),
-                    ScalarOffset::new(local_end),
-                ));
+                out.push_str(
+                    result.input.content.text.slice_offsets(
+                        ScalarOffset::new(local_start),
+                        ScalarOffset::new(local_end),
+                    ),
+                );
             }
             if paragraph_index + 1 < self.layouts.len()
                 && start <= paragraph_end
@@ -1630,11 +1829,17 @@ impl<'a> RichEditorLayout<'a> {
     }
 
     pub fn result(&self) -> &'a LayoutResult {
-        &self.active_layout().expect("active paragraph layout").result
+        &self
+            .active_layout()
+            .expect("active paragraph layout")
+            .result
     }
 
     pub fn interaction_index(&self) -> &'a LayoutInteractionIndex {
-        &self.active_layout().expect("active paragraph layout").interaction
+        &self
+            .active_layout()
+            .expect("active paragraph layout")
+            .interaction
     }
 
     pub fn paragraph_count(&self) -> usize {
@@ -1706,9 +1911,10 @@ impl<'a> RichEditorLayout<'a> {
     }
 
     pub fn cursor_geometry(&self, width: f32) -> Option<Rect> {
-        self.editor
-            .show_cursor
-            .then(|| self.editor.cursor_geometry(self.editor.selection.focus(), width))
+        self.editor.show_cursor.then(|| {
+            self.editor
+                .cursor_geometry(self.editor.selection.focus(), width)
+        })
     }
 
     pub fn ime_cursor_area(&self) -> Rect {
@@ -1835,10 +2041,8 @@ fn replace_document_range_in(
     let (first_paragraph, local_start) = offsets.locate(ScalarOffset::new(start_v));
     let (last_paragraph, local_end) = offsets.locate(ScalarOffset::new(end_v));
     if first_paragraph == last_paragraph {
-        let inserted = paragraphs[first_paragraph].replace_range(
-            TextRange::new(local_start, local_end),
-            replacement,
-        );
+        let inserted = paragraphs[first_paragraph]
+            .replace_range(TextRange::new(local_start, local_end), replacement);
         let new_length = paragraphs[first_paragraph].scalar_len();
         offsets.update_length(first_paragraph, new_length);
         let doc_start = offsets.to_document(first_paragraph, inserted.start());
@@ -1852,10 +2056,8 @@ fn replace_document_range_in(
         };
     }
     let first_len = paragraphs[first_paragraph].scalar_len();
-    let inserted_local = paragraphs[first_paragraph].replace_range(
-        TextRange::new(local_start, first_len),
-        replacement,
-    );
+    let inserted_local = paragraphs[first_paragraph]
+        .replace_range(TextRange::new(local_start, first_len), replacement);
     let suffix = paragraphs[last_paragraph].split_at(local_end);
     paragraphs[first_paragraph].append(suffix);
     let removed_paragraphs = last_paragraph - first_paragraph;
@@ -2058,6 +2260,7 @@ mod tests {
     use super::*;
     use crate::FontSource;
     use crate::parser::Segment;
+    use tiqian::core::geometry::text_range;
 
     const TEST_FONT: &[u8] = include_bytes!("../../resources/fonts/SourceHanSansSC-VF.otf");
 
@@ -2089,5 +2292,29 @@ mod tests {
         editor.refresh_layout(&mut huozi);
         assert_eq!(3, editor.layouts[0].revision);
         assert_eq!(2, editor.layouts[1].revision);
+    }
+
+    #[test]
+    fn style_command_only_relayouts_target_paragraph() {
+        let mut huozi = Huozi::new(vec![FontSource::new(TEST_FONT.to_vec())]).unwrap();
+        let parsed = huozi
+            .parse_text(
+                &vec![Segment::dummy("第一段[br /]第二段[br /]第三段")],
+                &TextStyle::default(),
+                None,
+            )
+            .unwrap();
+        let document = RichDocument::from_parsed_text(&parsed, &TextStyle::default());
+        let mut editor = RichTextEditor::from_document(document);
+        editor.refresh_layout(&mut huozi);
+        assert_eq!(1, editor.layouts[0].revision);
+        assert_eq!(1, editor.layouts[1].revision);
+        assert_eq!(1, editor.layouts[2].revision);
+
+        editor.select_range(&mut huozi, text_range(4, 7));
+        assert!(editor.update_text_style(&mut huozi, |style| style.font_size = 48.0));
+        assert_eq!(1, editor.layouts[0].revision);
+        assert_eq!(2, editor.layouts[1].revision);
+        assert_eq!(1, editor.layouts[2].revision);
     }
 }

@@ -69,11 +69,7 @@ fn plain_editor_empty_input_exposes_caret_geometry_and_ime_area() {
 #[test]
 fn plain_editor_deletes_graphemes_and_words() {
     let mut huozi = engine();
-    let mut editor = plain_editor(
-        TextStyle::default(),
-        layout_no_grid(),
-        "e\u{0301}😀👩‍💻",
-    );
+    let mut editor = plain_editor(TextStyle::default(), layout_no_grid(), "e\u{0301}😀👩‍💻");
     let length = editor.raw_text().chars().count() as i32;
     editor.move_to_offset(&mut huozi, scalar_offset(length));
     editor.backdelete();
@@ -420,10 +416,12 @@ fn plain_editor_render_matches_layout_plain() {
         assert_outputs_equal(&expected, &rendered, &format!("case {index}"));
         if layout_style.box_height.is_some() {
             assert!(rendered.height <= 60);
-            assert!(rendered
-                .glyphs
-                .iter()
-                .all(|glyph| matches!(glyph, UnitVertices::Text(_))));
+            assert!(
+                rendered
+                    .glyphs
+                    .iter()
+                    .all(|glyph| matches!(glyph, UnitVertices::Text(_)))
+            );
         }
     }
 }

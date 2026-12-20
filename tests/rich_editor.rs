@@ -22,10 +22,7 @@ fn no_grid_layout() -> LayoutStyle {
     }
 }
 
-fn editor_from_parsed(
-    huozi: &Huozi,
-    sample: &str,
-) -> RichTextEditor {
+fn editor_from_parsed(huozi: &Huozi, sample: &str) -> RichTextEditor {
     let initial_style = TextStyle::default();
     let parsed = huozi
         .parse_text(&vec![Segment::dummy(sample)], &initial_style, None)
@@ -114,7 +111,9 @@ fn rich_editor_empty_paragraph_geometry_and_pointer_gestures() {
     {
         let view = empty.layout(&mut huozi);
         assert!(view.result().lines.is_empty());
-        let caret = view.cursor_geometry(2.0).expect("empty rich paragraph cursor");
+        let caret = view
+            .cursor_geometry(2.0)
+            .expect("empty rich paragraph cursor");
         assert_eq!(32.0, caret.left);
         assert_eq!(40.0, caret.bottom);
         let area = view.ime_cursor_area();
@@ -193,7 +192,10 @@ fn rich_editor_empty_paragraph_geometry_and_pointer_gestures() {
     editor.move_to_text_start(&mut huozi);
     assert_eq!(scalar_offset(0), editor.selection().focus().offset());
     editor.select_to_text_end(&mut huozi);
-    assert_eq!(text_range(0, text_len.value()), editor.selection().text_range());
+    assert_eq!(
+        text_range(0, text_len.value()),
+        editor.selection().text_range()
+    );
     editor.select_left(&mut huozi);
     assert_eq!(
         text_range(0, text_len.value() - 1),
@@ -307,7 +309,10 @@ fn rich_editor_width_and_style_changes_refresh_layout_and_generation() {
     {
         let view = editor.layout(&mut huozi);
         assert!(view.result().lines.len() > 1);
-        assert_eq!(Some(80.0), view.result().input.constraints.max_width().into());
+        assert_eq!(
+            Some(80.0),
+            view.result().input.constraints.max_width().into()
+        );
         assert!(view.paragraph_width() > 0.0);
     }
     editor.set_layout_style(LayoutStyle {
@@ -362,18 +367,20 @@ fn rich_editor_ime_overlay_projects_underline_and_respects_cancel_and_commit() {
         assert_eq!("a你好cd", view.result().input.content.text.as_str());
         assert_eq!(Some(text_range(1, 3)), view.compose_range());
         assert!(view.cursor_geometry(1.0).is_some());
-        assert!(view
-            .result()
-            .input
-            .content
-            .source_boundaries
-            .contains(&scalar_offset(1)));
-        assert!(view
-            .result()
-            .input
-            .content
-            .source_boundaries
-            .contains(&scalar_offset(3)));
+        assert!(
+            view.result()
+                .input
+                .content
+                .source_boundaries
+                .contains(&scalar_offset(1))
+        );
+        assert!(
+            view.result()
+                .input
+                .content
+                .source_boundaries
+                .contains(&scalar_offset(3))
+        );
         assert!(view.result().input.rich_text.iter().any(|span| {
             span.range == text_range(1, 3)
                 && span

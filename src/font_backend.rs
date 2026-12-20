@@ -969,8 +969,7 @@ impl FontBackend for HuoziFontManager {
         let mut preferred = None;
         for candidate in candidates.iter() {
             let face = &self.faces[candidate.face_index];
-            let (mut shaping, missing_glyphs) =
-                self.shape_one_face(request, face, &candidate.id);
+            let (mut shaping, missing_glyphs) = self.shape_one_face(request, face, &candidate.id);
             attempts.push(FontCandidateAttempt::new(
                 candidate.label.clone(),
                 candidate.id.clone(),
@@ -2032,10 +2031,7 @@ mod tests {
             for (idx, text) in sample_paragraphs.iter().enumerate() {
                 let mut builder = ParagraphBuilder::new(LayoutConstraints::with_defaults(672.0));
                 if (round + idx) % 3 == 0 {
-                    builder.styled(
-                        TextStyleOverride::builder().font_weight(600).build(),
-                        text,
-                    );
+                    builder.styled(TextStyleOverride::builder().font_weight(600).build(), text);
                 } else {
                     builder.push(text);
                 }

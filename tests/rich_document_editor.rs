@@ -116,10 +116,7 @@ fn multi_paragraph_navigation_and_cross_selection() {
     {
         let view = editor.layout(&mut huozi);
         assert_eq!(Some("def\nghi".to_string()), view.selected_text());
-        assert_eq!(
-            "def\nghi",
-            view.selected_text_for_copy().unwrap().as_str()
-        );
+        assert_eq!("def\nghi", view.selected_text_for_copy().unwrap().as_str());
         let boxes = view.selection_geometry();
         assert!(boxes.len() >= 2);
         assert!(boxes[0].bottom <= boxes[boxes.len() - 1].top + 0.01);
@@ -370,10 +367,8 @@ fn render_matches_layout_parse_and_applies_box_height_clipping() {
         box_height: Some(60.0),
         ..layout_style.clone()
     };
-    let mut editor = RichTextEditor::from_document(RichDocument::from_parsed_text(
-        &parsed,
-        &initial_style,
-    ));
+    let mut editor =
+        RichTextEditor::from_document(RichDocument::from_parsed_text(&parsed, &initial_style));
     editor.set_layout_style(clipped_style.clone());
     let rendered = {
         let view = editor.layout(&mut huozi);
@@ -391,15 +386,17 @@ fn render_matches_layout_parse_and_applies_box_height_clipping() {
     assert_outputs_equal(&expected, &rendered, "clipped document");
     assert!(rendered.height <= 60);
 
-    let doc_len = editor.document().paragraphs.iter().map(|p| p.scalar_len().value()).sum::<i32>()
+    let doc_len = editor
+        .document()
+        .paragraphs
+        .iter()
+        .map(|p| p.scalar_len().value())
+        .sum::<i32>()
         + editor.document().paragraphs.len() as i32
         - 1;
     editor.move_to_offset(&mut huozi, scalar_offset(doc_len));
     editor.insert_or_replace_selection(&mut huozi, "新");
-    assert_eq!(
-        "末段新",
-        editor.document().paragraphs.last().unwrap().text
-    );
+    assert_eq!("末段新", editor.document().paragraphs.last().unwrap().text);
     {
         let view = editor.layout(&mut huozi);
         assert!(view.cursor_geometry(2.0).is_some());
@@ -443,8 +440,24 @@ fn single_paragraph_compose_preserves_later_paragraph_offsets() {
     {
         let view = editor.layout(&mut huozi);
         assert_eq!(2, view.paragraph_count());
-        assert_eq!("aXd", view.paragraph_result(0).unwrap().input.content.text.as_str());
-        assert_eq!("ef", view.paragraph_result(1).unwrap().input.content.text.as_str());
+        assert_eq!(
+            "aXd",
+            view.paragraph_result(0)
+                .unwrap()
+                .input
+                .content
+                .text
+                .as_str()
+        );
+        assert_eq!(
+            "ef",
+            view.paragraph_result(1)
+                .unwrap()
+                .input
+                .content
+                .text
+                .as_str()
+        );
         assert!(view.paragraph_y_offset(1).unwrap() > 0.0);
     }
     assert_eq!(scalar_offset(2), editor.selection().focus().offset());
@@ -476,10 +489,7 @@ fn cross_paragraph_ime_overlay_commit_and_cancel() {
     }
     editor.clear_compose(&mut huozi);
     assert!(!editor.is_composing());
-    assert_eq!(
-        text_range(1, 4),
-        editor.selection().text_range()
-    );
+    assert_eq!(text_range(1, 4), editor.selection().text_range());
     assert_eq!(2, editor.document().paragraphs.len());
 
     editor.select_range(&mut huozi, text_range(1, 4));

@@ -1,7 +1,8 @@
 use tiqian::core::geometry::{ScalarOffset, TextRange};
 
 use crate::parser::{
-    InlineNode, InlineObjectBoundary, InlineScopeKind, ParagraphStyleOverride, ParsedText, TextStyle,
+    InlineNode, InlineObjectBoundary, InlineScopeKind, ParagraphStyleOverride, ParsedText,
+    TextStyle,
 };
 
 /// 可编辑的富文本文档模型。
@@ -33,7 +34,12 @@ impl RichDocument {
                     ..RichParagraph::default()
                 };
                 let mut offset = 0_i32;
-                lower_nodes(&parsed_paragraph.nodes, &mut paragraph, &mut offset, &mut order);
+                lower_nodes(
+                    &parsed_paragraph.nodes,
+                    &mut paragraph,
+                    &mut offset,
+                    &mut order,
+                );
                 sort_spans(&mut paragraph.spans);
                 paragraph
             })
@@ -65,7 +71,7 @@ pub struct RichParagraph {
     /// 显示文本；行内对象的替代文本也包含在内。
     pub text: String,
     pub paragraph_style: ParagraphStyleOverride,
-    /// 非重叠、按范围起点排序的字符样式；未覆盖部分使用文档初始文字样式。
+    /// 非重叠、按范围起点排序的字符样式；未覆盖部分使用所在范围的继承样式。
     pub style_runs: Vec<RichStyleRun>,
     /// 独立范围语义，允许不同类型范围重叠；`order` 记录原始嵌套顺序。
     pub spans: Vec<RichSpan>,
@@ -196,8 +202,8 @@ impl RichParagraph {
         for span in spans {
             let span_start = span.range.start().value();
             let span_end = span.range.end().value();
-            let inherit =
-                source_position.is_some_and(|position| span_start <= position && position < span_end);
+            let inherit = source_position
+                .is_some_and(|position| span_start <= position && position < span_end);
             if let Some(range) = map_range(span.range, replaced, new_len, inherit) {
                 mapped_spans.push(RichSpan {
                     range,
@@ -475,7 +481,7 @@ fn lower_nodes(
     }
 }
 
-fn push_style_run(runs: &mut Vec<RichStyleRun>, run: RichStyleRun) {
+pub(super) fn push_style_run(runs: &mut Vec<RichStyleRun>, run: RichStyleRun) {
     if run.range.is_empty() {
         return;
     }
@@ -497,19 +503,12 @@ fn merge_style_runs(runs: Vec<RichStyleRun>) -> Vec<RichStyleRun> {
     sorted.sort_by_key(|run| (run.range.start(), run.range.end()));
     let mut merged: Vec<RichStyleRun> = Vec::with_capacity(sorted.len());
     for run in sorted {
-        if let Some(last) = merged.last_mut()
-            && last.range.end() == run.range.start()
-            && last.style == run.style
-        {
-            last.range = TextRange::new(last.range.start(), run.range.end());
-            continue;
-        }
-        merged.push(run);
+        push_style_run(&mut merged, run);
     }
     merged
 }
 
-fn sort_spans(spans: &mut Vec<RichSpan>) {
+pub(crate) fn sort_spans(spans: &mut Vec<RichSpan>) {
     spans.retain(|span| !span.range.is_empty());
     spans.sort_by_key(|span| (span.range.start(), span.order));
 }
@@ -521,7 +520,12 @@ fn shift_range(range: TextRange, delta: i32) -> TextRange {
     )
 }
 
-fn map_range(range: TextRange, replace: TextRange, new_len: i32, inherit: bool) -> Option<TextRange> {
+fn map_range(
+    range: TextRange,
+    replace: TextRange,
+    new_len: i32,
+    inherit: bool,
+) -> Option<TextRange> {
     let start = range.start().value();
     let end = range.end().value();
     let replace_start = replace.start().value();

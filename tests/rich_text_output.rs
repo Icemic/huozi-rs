@@ -612,3 +612,111 @@ fn repeated_layout_is_stable() {
     };
     assert_eq!(summarize(&first), summarize(&second));
 }
+
+/// 汇总单个绘制元素所有几何层的纵向范围。
+fn element_vertical_bounds(element: &UnitVertices) -> (f32, f32) {
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include = |y: f32| {
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    };
+    match element {
+        UnitVertices::Text(text) => {
+            for vertex in &text.fill {
+                include(vertex.position[1]);
+            }
+            for layer in [text.stroke.as_ref(), text.shadow.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                for vertex in layer {
+                    include(vertex.position[1]);
+                }
+            }
+        }
+        UnitVertices::Background(background) => {
+            include(background.rect.top);
+            include(background.rect.bottom);
+            for layer in [
+                &background.vertices.fill,
+                &background.vertices.stroke,
+                &background.vertices.shadow,
+            ] {
+                for vertex in layer {
+                    include(vertex.position[1]);
+                }
+            }
+        }
+        UnitVertices::Line(line) => {
+            include(line.line_y);
+            for layer in [
+                &line.vertices.fill,
+                &line.vertices.stroke,
+                &line.vertices.shadow,
+            ] {
+                for vertex in layer {
+                    include(vertex.position[1]);
+                }
+            }
+        }
+        UnitVertices::Decoration(decoration) => {
+            for layer in [
+                &decoration.vertices.fill,
+                &decoration.vertices.stroke,
+                &decoration.vertices.shadow,
+            ] {
+                for vertex in layer {
+                    include(vertex.position[1]);
+                }
+            }
+        }
+        UnitVertices::InlineObject(object) => {
+            include(object.rect.top);
+            include(object.rect.bottom);
+        }
+    }
+    (min_y, max_y)
+}
+
+fn element_kind(element: &UnitVertices) -> &'static str {
+    match element {
+        UnitVertices::Text(_) => "text",
+        UnitVertices::Background(_) => "background",
+        UnitVertices::Line(_) => "line",
+        UnitVertices::Decoration(_) => "decoration",
+        UnitVertices::InlineObject(_) => "object",
+    }
+}
+
+#[test]
+fn later_paragraph_shapes_and_annotations_include_document_y_offset() {
+    let layout_style = LayoutStyle {
+        box_width: Some(600.0),
+        line_height: 1.5,
+        ..LayoutStyle::default()
+    };
+    let decorated = "[background color=#FFF3BF paddingX=4 paddingY=2]甲[underline color=#1677FF]乙[/underline][lineThrough]丙[/lineThrough][/background][emphasis]丁[/emphasis][mourning]戊[/mourning][properNoun]己[/properNoun][bookTitle]庚[/bookTitle][ruby text=\"zhù\"]注[/ruby][bopomofo text=\"ㄅ\"]音[/bopomofo][object id=\"obj\" alt=\"图\" width=16 ascent=12 descent=4 /]辛";
+    let first = layout("首段", &layout_style);
+    let standalone = layout(decorated, &layout_style);
+    let combined = layout(&format!("首段[br /]{decorated}"), &layout_style);
+    let p1_count = first.glyphs.len();
+    assert_eq!(combined.glyphs.len(), p1_count + standalone.glyphs.len());
+    let y_offset = first.height as f32;
+    for (combined_element, standalone_element) in
+        combined.glyphs[p1_count..].iter().zip(&standalone.glyphs)
+    {
+        assert_eq!(
+            element_kind(combined_element),
+            element_kind(standalone_element)
+        );
+        let (combined_top, combined_bottom) = element_vertical_bounds(combined_element);
+        let (standalone_top, standalone_bottom) = element_vertical_bounds(standalone_element);
+        assert!(
+            (combined_top - (standalone_top + y_offset)).abs() < 0.75
+                && (combined_bottom - (standalone_bottom + y_offset)).abs() < 0.75,
+            "{} vertical offset mismatch: combined=({combined_top}, {combined_bottom}) standalone=({standalone_top}, {standalone_bottom}) y_offset={y_offset}",
+            element_kind(combined_element),
+        );
+    }
+}

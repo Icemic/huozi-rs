@@ -3,10 +3,10 @@ use huozi::{
     FontSourceKind, Huozi,
     constant::TEXTURE_SIZE,
     glyph_vertices::UnitVertices,
-    layout::{ColorSpace, FirstLineIndent, Interaction, LayoutStyle, RichTextLayoutOutput, Vertex},
-    parser::{Segment, TextStyle},
+    layout::{FirstLineIndent, Interaction, LayoutStyle, RichTextLayoutOutput, Vertex},
+    parser::TextStyle,
 };
-use log::{error, info};
+use log::error;
 use std::{
     iter,
     sync::Arc,
@@ -27,12 +27,14 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     defaults::text_style_default,
+    editing::EditorState,
     fonts::{FontFile, load_fonts},
     mvp::MVPUniform,
     ui::render_control_panel_ui,
 };
 
 mod defaults;
+mod editing;
 mod fonts;
 mod mvp;
 mod texture;
@@ -203,32 +205,31 @@ pub struct State {
     num_indices: Option<u32>,
     // NEW!
     #[allow(dead_code)]
-    texture: texture::Texture,
+    pub(crate) texture: texture::Texture,
     texture_bind_group: wgpu::BindGroup,
 
-    font_files: Vec<FontFile>,
-    font_fallbacks: Vec<FontFallback>,
+    pub(crate) font_files: Vec<FontFile>,
+    pub(crate) font_fallbacks: Vec<FontFallback>,
     font_to_add: Option<String>,
-    huozi: Option<Huozi>,
+    pub(crate) huozi: Option<Huozi>,
 
     // egui integration
     egui_context: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
 
-    // Text input
-    input_text: String,
+    // 编辑模式与文档状态
+    pub(crate) editor: EditorState,
 
     // Layout and style configuration
     background_color: wgpu::Color,
-    layout_config: LayoutStyle,
+    pub(crate) layout_config: LayoutStyle,
     text_config: TextStyle,
     stroke_enabled: bool,
     shadow_enabled: bool,
-    config_changed: bool,
     /// 逐字进度发生变化；只需要重建顶点缓冲，不需要重新排版。
     progress_changed: bool,
-    interactions: Vec<Interaction>,
+    pub(crate) interactions: Vec<Interaction>,
     cursor_position: Option<(f32, f32)>,
     interaction_notice: Option<String>,
     /// 逐字显示进度：`glyphs` 的结束下标；`None` 表示显示全部。
@@ -236,13 +237,13 @@ pub struct State {
     /// 上一次布局输出的绘制元素总数，供逐字滑条使用。
     element_count: usize,
     /// 上次完整布局的结果；逐字进度变化时复用它重建缓冲，避免重复排版。
-    layout_output: Option<RichTextLayoutOutput>,
+    pub(crate) layout_output: Option<RichTextLayoutOutput>,
     /// 渲染区域的垂直滚动量（逻辑像素）：顶点按 `y - scroll` 绘制。
-    scroll: f32,
+    pub(crate) scroll: f32,
     /// 渲染区域的可见高度（逻辑像素），由底部面板的上边缘决定。
-    viewport_height: f32,
+    pub(crate) viewport_height: f32,
     /// 滚动量发生变化；只需要重建顶点缓冲，不需要重新排版。
-    scroll_changed: bool,
+    pub(crate) scroll_changed: bool,
 
     // Store egui render data
     egui_paint_jobs: Vec<egui::ClippedPrimitive>,
@@ -508,6 +509,16 @@ impl State {
             },
         );
 
+        let layout_config = LayoutStyle {
+            box_width: Some(1280.),
+            box_height: Some(800.),
+            line_height: 1.5,
+            indent: FirstLineIndent::Fixed(0.),
+            ..LayoutStyle::default()
+        };
+        let text_config = text_style_default();
+        let editor = EditorState::new(&layout_config, &text_config);
+
         Self {
             surface,
             device,
@@ -542,24 +553,17 @@ impl State {
             egui_context,
             egui_state,
             egui_renderer,
-            input_text: DEFAULT_TEXT.to_string(),
+            editor,
             background_color: wgpu::Color {
                 r: 0.160,
                 g: 0.160,
                 b: 0.160,
                 a: 1.0,
             },
-            layout_config: LayoutStyle {
-                box_width: Some(1280.),
-                box_height: Some(800.),
-                line_height: 1.5,
-                indent: FirstLineIndent::Fixed(0.),
-                ..LayoutStyle::default()
-            },
-            text_config: text_style_default(),
+            layout_config,
+            text_config,
             stroke_enabled: true,
             shadow_enabled: false,
-            config_changed: false,
             progress_changed: false,
             interactions: Vec::new(),
             cursor_position: None,
@@ -585,21 +589,28 @@ impl State {
     }
 
     fn update(&mut self, window: &Window) {
-        // Reset config changed flag
-        self.config_changed = false;
-
-        // Build egui UI
+        // 构建 UI；render_control_panel_ui 在面板布局完成后同步编辑器、布局与覆盖层。
         let mut full_output = render_control_panel_ui(self, window);
 
-        // Mark config as changed if there was any UI interaction in config panels
-        if full_output.platform_output.events.iter().any(|_| true) {
-            self.config_changed = true;
-        }
-
+        // 画布和 egui 输入框共用平台 IME 开关，避免从源码切回画布时关闭输入法。
         if let Some(ime) = full_output.platform_output.ime.as_mut() {
-            // egui-winit uses `ime.rect` for the IME cursor area, but for Windows IMEs we want
-            // the caret rectangle instead of the whole text box.
             ime.rect = ime.cursor_rect;
+        } else if self.editor.editing_focused
+            && let Some(area) = self.editor.ime_cursor_area
+        {
+            let cursor_rect = egui::Rect::from_min_size(
+                egui::pos2(area.left, (area.top - self.scroll).max(0.0)),
+                egui::vec2(
+                    (area.right - area.left).max(1.0),
+                    (area.bottom - area.top).max(1.0),
+                ),
+            );
+            full_output.platform_output.ime = Some(egui::output::IMEOutput {
+                purpose: Default::default(),
+                rect: cursor_rect,
+                cursor_rect,
+                should_interrupt_composition: false,
+            });
         }
 
         self.egui_state
@@ -611,20 +622,11 @@ impl State {
             .egui_context
             .tessellate(full_output.shapes, full_output.pixels_per_point);
 
-        // 面板高度变化后，原来的滚动位置可能超出新的可视范围。
-        let max_scroll = self.max_scroll();
-        if self.scroll > max_scroll {
-            self.scroll = max_scroll;
-            self.scroll_changed = true;
-        }
-
-        // 逐字进度与滚动量都不改变布局，只改变可见范围，因此走重建缓冲的路径；其余改动重新排版。
+        // 逐字进度与滚动量都不改变布局，只改变可见范围，因此走重建缓冲的路径。
         let progress_changed = std::mem::take(&mut self.progress_changed);
         let scroll_changed = std::mem::take(&mut self.scroll_changed);
         if progress_changed || scroll_changed {
             self.rebuild_buffers();
-        } else if self.config_changed {
-            self.render_huozi_text();
         }
     }
 
@@ -642,100 +644,7 @@ impl State {
         if scroll != self.scroll {
             self.scroll = scroll;
             self.scroll_changed = true;
-        }
-    }
-
-    fn render_huozi_text(&mut self) {
-        let started_at = Instant::now();
-
-        if self.huozi.is_none() {
-            let enabled_fonts = self
-                .font_fallbacks
-                .iter()
-                .filter(|font| font.enabled)
-                .collect::<Vec<_>>();
-            if enabled_fonts.is_empty() {
-                self.layout_output = None;
-                self.vertex_buffer = None;
-                self.index_buffer = None;
-                self.num_indices = None;
-                self.interactions.clear();
-                return;
-            }
-
-            info!(
-                "load font fallbacks: {:?}",
-                enabled_fonts
-                    .iter()
-                    .map(|font| &font.name)
-                    .collect::<Vec<_>>()
-            );
-            // initialize huozi instance
-            let t = Instant::now();
-
-            let font_sources = enabled_fonts
-                .iter()
-                .map(|font_fallback| {
-                    let font = self
-                        .font_files
-                        .iter()
-                        .find(|font| font.name == font_fallback.name)
-                        .expect("font fallback sequence contains an unknown font file");
-                    let source = huozi::FontSource::new(font.data.clone());
-                    match font_fallback.kind {
-                        Some(kind) => source.with_kind(kind),
-                        None => source,
-                    }
-                })
-                .collect();
-
-            info!("font files loaded, {:?}", t.elapsed());
-
-            let huozi =
-                huozi::Huozi::new(font_sources).expect("Failed to initialize Huozi font manager");
-            self.huozi = Some(huozi);
-        }
-
-        let Some(huozi) = self.huozi.as_mut() else {
-            error!("Huozi instance is not initialized");
-            return;
-        };
-
-        match huozi.layout_parse(
-            &vec![Segment::dummy(&self.input_text)],
-            &self.layout_config,
-            &self.text_config,
-            ColorSpace::SRGB,
-            None,
-        ) {
-            Ok(mut output) => {
-                info!("text layouting finished, {:?}", started_at.elapsed(),);
-
-                info!(
-                    "total_width: {}, total_height: {}",
-                    output.width, output.height
-                );
-
-                let texture = huozi.texture_pixels();
-                self.texture.write_pixels(
-                    &self.queue,
-                    texture.pixels(),
-                    texture.width(),
-                    texture.height(),
-                );
-
-                self.interactions = std::mem::take(&mut output.interactions);
-                self.layout_output = Some(output);
-                self.apply_layout_output();
-            }
-            Err(err_msg) => {
-                self.layout_output = None;
-                self.vertex_buffer = None;
-                self.index_buffer = None;
-                self.num_indices = None;
-                self.interactions.clear();
-                error!("{}", err_msg);
-            }
+            self.editor.follow_cursor = false;
         }
     }
 
@@ -745,8 +654,7 @@ impl State {
     /// 滑条都会重跑一次排版（约数百毫秒）。
     fn rebuild_buffers(&mut self) {
         if self.layout_output.is_none() {
-            // 还没有布局结果时（例如字体刚被禁用）退回完整路径，由它处理建实例与报错。
-            self.render_huozi_text();
+            self.editor.layout_dirty = true;
             return;
         }
         self.apply_layout_output();
@@ -968,8 +876,6 @@ impl ApplicationHandler for App {
             self.window = Some(window);
             self.state = Some(state);
 
-            // Initial render text
-            self.state.as_mut().unwrap().render_huozi_text();
             self.queue_redraw();
         }
     }
@@ -990,8 +896,17 @@ impl ApplicationHandler for App {
                 self.queue_redraw();
             }
 
-            if response.consumed {
-                return; // Event was consumed by egui, don't process it further
+            if response.consumed
+                && !matches!(
+                    event,
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    }
+                )
+            {
+                return;
             }
         }
 
@@ -1012,8 +927,13 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::CloseRequested
-            | WindowEvent::KeyboardInput {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.editor.modifiers = modifiers.state();
+                }
+            }
+            WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
                         state: ElementState::Pressed,
@@ -1021,7 +941,55 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => event_loop.exit(),
+            } => {
+                let handled = self.state.as_mut().is_some_and(State::handle_escape);
+                if !handled {
+                    event_loop.exit();
+                } else if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        physical_key: PhysicalKey::Code(KeyCode::F1),
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(state) = self.state.as_mut() {
+                    state.toggle_mode();
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(state) = self.state.as_mut() {
+                    state.handle_key(&logical_key, text.as_deref());
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.handle_ime(ime);
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
             WindowEvent::Resized(physical_size) => {
                 if let Some(state) = self.state.as_mut() {
                     state.resize(physical_size);
@@ -1030,10 +998,13 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let (Some(state), Some(window)) = (self.state.as_mut(), self.window.as_ref()) {
                     let scale_factor = window.scale_factor() as f32;
-                    state.cursor_position = Some((
-                        position.x as f32 / scale_factor,
-                        position.y as f32 / scale_factor,
-                    ));
+                    let x = position.x as f32 / scale_factor;
+                    let y = position.y as f32 / scale_factor;
+                    state.cursor_position = Some((x, y));
+                    if state.editor.pointer_down && state.editor.editing_focused {
+                        state.handle_pointer_drag(x, y);
+                        window.request_redraw();
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1062,19 +1033,37 @@ impl ApplicationHandler for App {
             } => {
                 if let (Some(state), Some(window)) = (self.state.as_mut(), self.window.as_ref())
                     && let Some((x, y)) = state.cursor_position
-                    && let Some(interaction) = state.interactions.iter().find(|interaction| {
-                        // 交互区域记录在布局坐标里，滚动只改变绘制位置，比较前先换算。
-                        let y = y + state.scroll;
-                        interaction.areas.iter().any(|area| {
-                            area.rect.left <= x
-                                && x <= area.rect.right
-                                && area.rect.top <= y
-                                && y <= area.rect.bottom
-                        })
-                    })
                 {
-                    state.interaction_notice = Some(format!("已点击交互元素：{}", interaction.id));
+                    let ctrl = state.editor.modifiers.control_key();
+                    let interaction = if ctrl {
+                        let doc_y = y + state.scroll;
+                        state.interactions.iter().find(|interaction| {
+                            interaction.areas.iter().any(|area| {
+                                area.rect.left <= x
+                                    && x <= area.rect.right
+                                    && area.rect.top <= doc_y
+                                    && doc_y <= area.rect.bottom
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(interaction) = interaction {
+                        state.interaction_notice =
+                            Some(format!("已点击交互元素：{}", interaction.id));
+                    } else if y < state.viewport_height {
+                        state.handle_pointer_press(x, y);
+                    }
                     window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(state) = self.state.as_mut() {
+                    state.handle_pointer_release();
                 }
             }
             _ => {}

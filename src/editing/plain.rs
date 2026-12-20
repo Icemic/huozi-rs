@@ -3,9 +3,7 @@ use tiqian::core::layout_interaction_index::LayoutInteractionIndex;
 use tiqian::core::layout_model::LayoutResult;
 use tiqian::core::text::Text;
 use tiqian::core::text_model::RichTextPaint;
-use tiqian::editing::{
-    Generation, PlainEditor as TiqianPlainEditor, Selection, SplitText,
-};
+use tiqian::editing::{Generation, PlainEditor as TiqianPlainEditor, Selection, SplitText};
 
 use crate::Huozi;
 use crate::layout::tiqian_input::{paragraph_style, tiqian_paints, tiqian_text_style};
@@ -78,7 +76,8 @@ impl PlainEditor {
     pub fn set_text_style(&mut self, style: TextStyle) {
         self.paints = tiqian_paints(&style);
         self.text_style = style;
-        self.inner.set_text_style(tiqian_text_style(&self.text_style));
+        self.inner
+            .set_text_style(tiqian_text_style(&self.text_style));
         let paragraph_style = self.tiqian_paragraph_style();
         self.inner.set_paragraph_style(paragraph_style);
     }
@@ -166,8 +165,7 @@ impl PlainEditor {
     }
 
     pub fn refresh_layout(&mut self, huozi: &mut Huozi) {
-        self.inner
-            .refresh_layout(huozi.layout_engine_mut());
+        self.inner.refresh_layout(huozi.layout_engine_mut());
     }
 
     /// 按需刷新布局并返回只读编辑视图。
@@ -190,13 +188,11 @@ impl PlainEditor {
     }
 
     pub fn move_to_point(&mut self, huozi: &mut Huozi, x: f32, y: f32) {
-        self.inner
-            .move_to_point(huozi.layout_engine_mut(), x, y);
+        self.inner.move_to_point(huozi.layout_engine_mut(), x, y);
     }
 
     pub fn move_to_offset(&mut self, huozi: &mut Huozi, offset: ScalarOffset) {
-        self.inner
-            .move_to_offset(huozi.layout_engine_mut(), offset);
+        self.inner.move_to_offset(huozi.layout_engine_mut(), offset);
     }
 
     pub fn move_left(&mut self, huozi: &mut Huozi) {
@@ -237,8 +233,7 @@ impl PlainEditor {
     }
 
     pub fn move_to_hard_line_end(&mut self, huozi: &mut Huozi) {
-        self.inner
-            .move_to_hard_line_end(huozi.layout_engine_mut());
+        self.inner.move_to_hard_line_end(huozi.layout_engine_mut());
     }
 
     pub fn move_to_text_start(&mut self, huozi: &mut Huozi) {
@@ -274,8 +269,7 @@ impl PlainEditor {
     }
 
     pub fn select_to_line_start(&mut self, huozi: &mut Huozi) {
-        self.inner
-            .select_to_line_start(huozi.layout_engine_mut());
+        self.inner.select_to_line_start(huozi.layout_engine_mut());
     }
 
     pub fn select_to_line_end(&mut self, huozi: &mut Huozi) {
@@ -293,8 +287,7 @@ impl PlainEditor {
     }
 
     pub fn select_to_text_start(&mut self, huozi: &mut Huozi) {
-        self.inner
-            .select_to_text_start(huozi.layout_engine_mut());
+        self.inner.select_to_text_start(huozi.layout_engine_mut());
     }
 
     pub fn select_to_text_end(&mut self, huozi: &mut Huozi) {

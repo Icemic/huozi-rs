@@ -9,7 +9,7 @@ use crate::layout::tiqian_input::{
     HuoziSourceMap, HuoziTiqianInput, paragraph_style, tiqian_paints, tiqian_text_style,
     tiqian_text_style_override, with_inline_scope,
 };
-use crate::parser::{InlineObjectBoundary, TextStyle};
+use crate::parser::{InlineObjectBoundary, InlineScopeKind, TextStyle};
 
 use super::rich_document::{RichInlineObject, RichParagraph, RichSpan, RichStyleRun};
 
@@ -40,7 +40,7 @@ pub(crate) fn project_paragraph(
         ));
 
     let text_len = paragraph.scalar_len().value();
-    let data = ProjectionData::new(paragraph, initial_text_style, text_len);
+    let data = ProjectionData::new(paragraph, text_len);
     let mut state = ProjectionState::new(&paragraph.text);
     let mut continuity = continuity_base;
     emit_children(
@@ -51,6 +51,7 @@ pub(crate) fn project_paragraph(
         ScalarOffset::ZERO,
         ScalarOffset::new(text_len),
         false,
+        initial_text_style,
         &mut continuity,
     );
 
@@ -70,9 +71,9 @@ struct ResolvedStyleRun<'a> {
     range: TextRange,
 }
 
-struct ResolvedSpan<'a> {
-    span: &'a RichSpan,
-    range: TextRange,
+pub(super) struct ResolvedSpan<'a> {
+    pub(super) span: &'a RichSpan,
+    pub(super) range: TextRange,
 }
 
 struct ResolvedObject<'a> {
@@ -80,18 +81,18 @@ struct ResolvedObject<'a> {
     range: TextRange,
 }
 
-struct ProjectionData<'a> {
+/// 布局与标记写回共享范围裁剪、嵌套关系与文本遍历规则。
+pub(super) struct ProjectionData<'a> {
     paragraph: &'a RichParagraph,
-    initial_text_style: &'a TextStyle,
     style_runs: Vec<ResolvedStyleRun<'a>>,
-    spans: Vec<ResolvedSpan<'a>>,
-    children: Vec<Vec<usize>>,
-    roots: Vec<usize>,
+    pub(super) spans: Vec<ResolvedSpan<'a>>,
+    pub(super) children: Vec<Vec<usize>>,
+    pub(super) roots: Vec<usize>,
     objects: Vec<ResolvedObject<'a>>,
 }
 
 impl<'a> ProjectionData<'a> {
-    fn new(paragraph: &'a RichParagraph, initial_text_style: &'a TextStyle, text_len: i32) -> Self {
+    pub(super) fn new(paragraph: &'a RichParagraph, text_len: i32) -> Self {
         let mut style_runs: Vec<_> = paragraph
             .style_runs
             .iter()
@@ -154,7 +155,6 @@ impl<'a> ProjectionData<'a> {
 
         Self {
             paragraph,
-            initial_text_style,
             style_runs,
             spans,
             children,
@@ -199,14 +199,14 @@ impl<'a> ScalarByteCursor<'a> {
     }
 }
 
-struct ProjectionState<'a> {
+pub(super) struct ProjectionState<'a> {
     byte_cursor: ScalarByteCursor<'a>,
     style_cursor: usize,
     object_cursor: usize,
 }
 
 impl<'a> ProjectionState<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(super) fn new(text: &'a str) -> Self {
         Self {
             byte_cursor: ScalarByteCursor::new(text),
             style_cursor: 0,
@@ -223,13 +223,22 @@ fn emit_children(
     region_start: ScalarOffset,
     region_end: ScalarOffset,
     inside_ruby: bool,
+    inherited_style: &TextStyle,
     continuity: &mut u32,
 ) {
     let mut cursor = region_start;
     for &index in children {
         let span = &data.spans[index];
         let span_start = span.range.start().min(region_end).max(cursor);
-        emit_region(builder, data, state, cursor, span_start, inside_ruby);
+        emit_region(
+            builder,
+            data,
+            state,
+            cursor,
+            span_start,
+            inside_ruby,
+            inherited_style,
+        );
         let span_end = span.range.end().min(region_end).max(span_start);
         emit_scope(
             builder,
@@ -237,11 +246,20 @@ fn emit_children(
             state,
             index,
             inside_ruby,
+            inherited_style,
             continuity,
         );
         cursor = span_end;
     }
-    emit_region(builder, data, state, cursor, region_end, inside_ruby);
+    emit_region(
+        builder,
+        data,
+        state,
+        cursor,
+        region_end,
+        inside_ruby,
+        inherited_style,
+    );
 }
 
 fn emit_scope(
@@ -250,12 +268,17 @@ fn emit_scope(
     state: &mut ProjectionState<'_>,
     index: usize,
     inside_ruby: bool,
+    inherited_style: &TextStyle,
     continuity: &mut u32,
 ) {
     let resolved = &data.spans[index];
     let span = resolved.span;
     let range = resolved.range;
     let children = &data.children[index];
+    let child_inherited_style = match &span.kind {
+        InlineScopeKind::InlineCode(style) => &style.text_style,
+        _ => inherited_style,
+    };
     with_inline_scope(
         builder,
         &span.kind,
@@ -270,6 +293,7 @@ fn emit_scope(
                 range.start(),
                 range.end(),
                 child_inside_ruby,
+                child_inherited_style,
                 continuity,
             );
         },
@@ -283,6 +307,33 @@ fn emit_region(
     start: ScalarOffset,
     end: ScalarOffset,
     inside_ruby: bool,
+    inherited_style: &TextStyle,
+) {
+    visit_region(data, state, start, end, |text, style, object| {
+        if let Some(object) = object {
+            if inside_ruby {
+                log::warn!("inline object inside ruby ignored");
+            } else {
+                push_inline_object(builder, object, text);
+            }
+        } else {
+            let style = style.unwrap_or(inherited_style);
+            let text_style = tiqian_text_style_override(style);
+            let paints = tiqian_paints(style);
+            builder.with_text_style(text_style, |builder| {
+                builder.with_paints(&paints, |builder| builder.push(text));
+            });
+        }
+    });
+}
+
+/// 连续访问当前范围内的文字与对象。样式缺省值由调用方按所在范围决定。
+pub(super) fn visit_region(
+    data: &ProjectionData<'_>,
+    state: &mut ProjectionState<'_>,
+    start: ScalarOffset,
+    end: ScalarOffset,
+    mut visit: impl FnMut(&str, Option<&TextStyle>, Option<&RichInlineObject>),
 ) {
     let mut position = start;
     while position < end {
@@ -292,30 +343,22 @@ fn emit_region(
             state.object_cursor += 1;
         }
         if let Some(object) = data.objects.get(state.object_cursor) {
-            if object.range.start() < position {
-                log::warn!("inline object crosses rich-text projection boundary; ignored");
-                let next = object.range.end().min(end);
+            if object.range.start() == position && object.range.end() <= end {
+                let start_byte = state.byte_cursor.byte_index(position);
+                let end_byte = state.byte_cursor.byte_index(object.range.end());
+                visit(
+                    &data.paragraph.text[start_byte..end_byte],
+                    None,
+                    Some(object.object),
+                );
+                position = object.range.end();
                 state.object_cursor += 1;
-                position = next;
                 continue;
             }
-            if object.range.start() == position {
-                if object.range.end() <= end {
-                    if inside_ruby {
-                        log::warn!("inline object inside ruby ignored");
-                    } else {
-                        let start_byte = state.byte_cursor.byte_index(object.range.start());
-                        let end_byte = state.byte_cursor.byte_index(object.range.end());
-                        let alt = &data.paragraph.text[start_byte..end_byte];
-                        push_inline_object(builder, object.object, alt);
-                    }
-                    position = object.range.end();
-                    state.object_cursor += 1;
-                    continue;
-                }
-                log::warn!("inline object crosses rich-text projection boundary; ignored");
+            if object.range.start() <= position {
+                // 非法边界退化为普通文字，仍保留替代文本和后续偏移。
+                log::warn!("inline object crosses rich-text projection boundary; preserving text");
                 state.object_cursor += 1;
-                position = end;
                 continue;
             }
         }
@@ -344,15 +387,13 @@ fn emit_region(
             next = end;
         }
 
-        let style = active_style.unwrap_or(data.initial_text_style);
         let start_byte = state.byte_cursor.byte_index(position);
         let end_byte = state.byte_cursor.byte_index(next);
-        let text = &data.paragraph.text[start_byte..end_byte];
-        let text_style = tiqian_text_style_override(style);
-        let paints = tiqian_paints(style);
-        builder.with_text_style(text_style, |builder| {
-            builder.with_paints(&paints, |builder| builder.push(text));
-        });
+        visit(
+            &data.paragraph.text[start_byte..end_byte],
+            active_style,
+            None,
+        );
         position = next;
     }
 }
@@ -435,8 +476,14 @@ mod tests {
                 .layout_engine_mut()
                 .layout(projected_input.layout_input);
 
-            assert_eq!(direct_result.size, projected_result.size, "paragraph {index} size");
-            assert_eq!(direct_result.lines, projected_result.lines, "paragraph {index} lines");
+            assert_eq!(
+                direct_result.size, projected_result.size,
+                "paragraph {index} size"
+            );
+            assert_eq!(
+                direct_result.lines, projected_result.lines,
+                "paragraph {index} lines"
+            );
             assert_eq!(
                 direct_result.clusters, projected_result.clusters,
                 "paragraph {index} clusters"

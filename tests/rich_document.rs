@@ -4,9 +4,7 @@ use huozi::{
     FontSource, Huozi,
     editing::{RichDocument, RichInlineObject, RichParagraph, RichSpan, RichStyleRun},
     layout::FirstLineIndent,
-    parser::{
-        InlineObjectBoundary, InlineScopeKind, LineStyle, Segment, TextStyle,
-    },
+    parser::{InlineObjectBoundary, InlineScopeKind, LineStyle, Segment, TextStyle},
 };
 use tiqian::core::geometry::{ScalarOffset, text_range};
 
@@ -113,33 +111,61 @@ fn from_parsed_text_flattens_scopes_objects_and_paragraphs() {
         assert_eq!(*range, text_range(start, end));
         assert_eq!(*order, index as u64);
     }
-    assert!(matches!(first.spans[0].kind, InlineScopeKind::Background(_)));
+    assert!(matches!(
+        first.spans[0].kind,
+        InlineScopeKind::Background(_)
+    ));
     assert!(matches!(first.spans[1].kind, InlineScopeKind::Underline(_)));
-    assert!(matches!(first.spans[2].kind, InlineScopeKind::LineThrough(_)));
+    assert!(matches!(
+        first.spans[2].kind,
+        InlineScopeKind::LineThrough(_)
+    ));
     assert!(matches!(first.spans[3].kind, InlineScopeKind::Ruby(_)));
     assert!(matches!(first.spans[4].kind, InlineScopeKind::Ruby(_)));
-    assert!(matches!(first.spans[5].kind, InlineScopeKind::Decoration(_)));
-    assert!(matches!(first.spans[8].kind, InlineScopeKind::Decoration(_)));
+    assert!(matches!(
+        first.spans[5].kind,
+        InlineScopeKind::Decoration(_)
+    ));
+    assert!(matches!(
+        first.spans[8].kind,
+        InlineScopeKind::Decoration(_)
+    ));
     assert!(matches!(first.spans[9].kind, InlineScopeKind::Link { .. }));
     assert!(matches!(first.spans[10].kind, InlineScopeKind::Technical));
-    assert!(matches!(first.spans[11].kind, InlineScopeKind::InlineCode(_)));
-    assert!(matches!(first.spans[12].kind, InlineScopeKind::AutoSpaceSuppressed));
-    assert!(matches!(first.spans[13].kind, InlineScopeKind::InlineBox(_)));
+    assert!(matches!(
+        first.spans[11].kind,
+        InlineScopeKind::InlineCode(_)
+    ));
+    assert!(matches!(
+        first.spans[12].kind,
+        InlineScopeKind::AutoSpaceSuppressed
+    ));
+    assert!(matches!(
+        first.spans[13].kind,
+        InlineScopeKind::InlineBox(_)
+    ));
 
     let code_run = first
         .style_runs
         .iter()
-        .find(|run| run.range.start() <= ScalarOffset::new(12) && run.range.end() >= ScalarOffset::new(13))
+        .find(|run| {
+            run.range.start() <= ScalarOffset::new(12) && run.range.end() >= ScalarOffset::new(13)
+        })
         .expect("inline code text style run");
     assert_eq!(code_run.style.font_families, vec!["monospace".to_string()]);
-    assert!(first
-        .style_runs
-        .windows(2)
-        .all(|pair| pair[0].range.end() <= pair[1].range.start()));
+    assert!(
+        first
+            .style_runs
+            .windows(2)
+            .all(|pair| pair[0].range.end() <= pair[1].range.start())
+    );
 
     let second = &document.paragraphs[1];
     assert_eq!(second.text, "第二段");
-    assert_eq!(second.paragraph_style.indent, Some(FirstLineIndent::Fixed(2.0)));
+    assert_eq!(
+        second.paragraph_style.indent,
+        Some(FirstLineIndent::Fixed(2.0))
+    );
     assert_eq!(second.paragraph_style.line_height, Some(36.0));
     assert_eq!(second.paragraph_style.block_indent, Some(1.0));
 
@@ -313,8 +339,14 @@ fn split_and_append_preserve_paragraph_style_and_merge_halves() {
     let mut right = paragraph.split_at(ScalarOffset::new(1));
     assert_eq!(paragraph.text, "a");
     assert_eq!(right.text, "b图cd");
-    assert_eq!(paragraph.paragraph_style.indent, Some(FirstLineIndent::Fixed(1.0)));
-    assert_eq!(right.paragraph_style.indent, Some(FirstLineIndent::Fixed(1.0)));
+    assert_eq!(
+        paragraph.paragraph_style.indent,
+        Some(FirstLineIndent::Fixed(1.0))
+    );
+    assert_eq!(
+        right.paragraph_style.indent,
+        Some(FirstLineIndent::Fixed(1.0))
+    );
     assert_eq!(paragraph.style_runs[0].range, text_range(0, 1));
     assert_eq!(right.style_runs[0].range, text_range(0, 4));
     assert_eq!(paragraph.spans[0].range, text_range(0, 1));
@@ -324,10 +356,16 @@ fn split_and_append_preserve_paragraph_style_and_merge_halves() {
     assert_eq!(right.objects[0].range, text_range(1, 2));
 
     right.paragraph_style.indent = Some(FirstLineIndent::Fixed(3.0));
-    assert_eq!(right.paragraph_style.indent, Some(FirstLineIndent::Fixed(3.0)));
+    assert_eq!(
+        right.paragraph_style.indent,
+        Some(FirstLineIndent::Fixed(3.0))
+    );
     paragraph.append(right);
     assert_eq!(paragraph.text, "ab图cd");
-    assert_eq!(paragraph.paragraph_style.indent, Some(FirstLineIndent::Fixed(1.0)));
+    assert_eq!(
+        paragraph.paragraph_style.indent,
+        Some(FirstLineIndent::Fixed(1.0))
+    );
     assert_eq!(paragraph.style_runs.len(), 1);
     assert_eq!(paragraph.style_runs[0].range, text_range(0, 5));
     assert_eq!(paragraph.style_runs[0].style, bold_style());

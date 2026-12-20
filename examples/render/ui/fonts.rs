@@ -28,7 +28,6 @@ pub fn render_fonts_ui(state: &mut State, ui: &mut egui::Ui) {
 
     if changed {
         state.huozi = None;
-        state.config_changed = true;
     }
 }
 

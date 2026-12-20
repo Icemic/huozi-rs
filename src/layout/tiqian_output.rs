@@ -222,6 +222,7 @@ impl HuoziTiqianOutputAdapter {
             source_map,
             &visible,
             color_space,
+            y_offset,
             &mut continuity_fallback,
         );
         append_lines(
@@ -231,6 +232,7 @@ impl HuoziTiqianOutputAdapter {
             source_map,
             &visible,
             color_space,
+            y_offset,
             &mut continuity_fallback,
         );
         append_decorations(
@@ -240,6 +242,7 @@ impl HuoziTiqianOutputAdapter {
             source_map,
             &visible,
             color_space,
+            y_offset,
             &mut continuity_fallback,
         );
         append_inline_objects(&mut output, result, source_map, &visible);
@@ -250,6 +253,7 @@ impl HuoziTiqianOutputAdapter {
             source_map,
             &visible,
             color_space,
+            y_offset,
         );
 
         output.interactions = interactions_from_tiqian_input(&interaction_clusters, result);
@@ -333,6 +337,7 @@ fn append_backgrounds(
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
+    y_offset: f32,
     continuity_fallback: &mut u32,
 ) {
     let mut fragments = Vec::new();
@@ -351,7 +356,7 @@ fn append_backgrounds(
             group: FragmentGroup::Range(continuity_id(layer.id, continuity_fallback)),
             row: position.row,
             col: position.col,
-            rect: fragment_rect(&fragment),
+            rect: shifted(fragment_rect(&fragment), y_offset),
             corner_radii: fragment.corner_radii.unwrap_or(default_corner_radii()),
             paint: shape_paint(&layer.paints, color_space),
         });
@@ -384,6 +389,7 @@ fn append_lines(
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
+    y_offset: f32,
     continuity_fallback: &mut u32,
 ) {
     let mut fragments = Vec::new();
@@ -405,7 +411,7 @@ fn append_lines(
             col: position.col,
             left: fragment.left,
             right: fragment.right,
-            line_y: fragment.line_y.unwrap_or(fragment.baseline),
+            line_y: fragment.line_y.unwrap_or(fragment.baseline) + y_offset,
             thickness: line.thickness,
             pattern: line.pattern.clone(),
             paint: shape_paint(&layer.paints, color_space),
@@ -440,6 +446,7 @@ fn append_decorations(
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
+    y_offset: f32,
     continuity_fallback: &mut u32,
 ) {
     let decoration_paints = decoration_paint_layers(result);
@@ -460,7 +467,7 @@ fn append_decorations(
             kind: decision.kind,
             shape: DecorationShape::Dot {
                 center_x: decision.anchor_x,
-                center_y: decision.anchor_y,
+                center_y: decision.anchor_y + y_offset,
                 diameter: decision.dot_diameter,
             },
             thickness: 0.0,
@@ -502,9 +509,9 @@ fn append_decorations(
             kind: fragment.kind,
             shape: DecorationShape::Frame {
                 left: fragment.left,
-                top: fragment.top,
+                top: fragment.top + y_offset,
                 right: fragment.right,
-                bottom: fragment.bottom,
+                bottom: fragment.bottom + y_offset,
                 open_start: fragment.open_start,
                 open_end: fragment.open_end,
             },
@@ -553,6 +560,7 @@ fn append_annotations(
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
+    y_offset: f32,
 ) {
     for decision in &result.layout.annotations.ruby {
         let Some(position) = base_position(result, visible, decision.base_range) else {
@@ -577,7 +585,7 @@ fn append_annotations(
                     glyph,
                     &atlas_glyph,
                     origin_x + glyph.x,
-                    decision.baseline_y + glyph.y,
+                    decision.baseline_y + glyph.y + y_offset,
                     position.row,
                     position.col,
                     position.rect.top,
@@ -614,7 +622,7 @@ fn append_annotations(
                         glyph,
                         &atlas_glyph,
                         placement.draw_x + glyph.x,
-                        placement.baseline_y + glyph.y,
+                        placement.baseline_y + glyph.y + y_offset,
                         position.row,
                         position.col,
                         position.rect.top,
