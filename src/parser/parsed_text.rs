@@ -24,7 +24,7 @@ pub struct ParsedParagraph {
 }
 
 /// 后续段落相对前一段的样式覆盖。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParagraphStyleOverride {
     pub indent: Option<FirstLineIndent>,
     pub first_line_indent_policy: Option<MeasureAdaptiveFirstLineIndent>,
@@ -55,7 +55,7 @@ pub enum InlineNode {
 }
 
 /// 覆盖行内范围的非文字样式语义。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InlineScopeKind {
     Background(BackgroundStyle),
     Underline(LineStyle),
@@ -70,7 +70,7 @@ pub enum InlineScopeKind {
 }
 
 /// 背景范围的绘制和行内几何参数。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BackgroundStyle {
     pub fill_color: Color,
     pub stroke: Option<StrokeStyle>,
@@ -111,7 +111,7 @@ pub enum BackgroundMetricPolicy {
 impl_from_str_via_serde!(BackgroundMetricPolicy);
 
 /// 下划线和删除线的绘制参数。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LineStyle {
     pub fill_color: Color,
     pub stroke: Option<StrokeStyle>,
@@ -143,7 +143,7 @@ pub enum LinePattern {
 }
 
 /// Ruby 或 bopomofo 注音内容。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RubyStyle {
     pub text: String,
     pub font_families: Vec<String>,
@@ -168,7 +168,7 @@ pub enum DecorationKind {
 }
 
 /// 行内代码的文字和背景样式。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InlineCodeStyle {
     pub text_style: TextStyle,
     pub background: BackgroundStyle,
@@ -193,7 +193,7 @@ pub enum InlineBoxSpacing {
 impl_from_str_via_serde!(InlineBoxSpacing);
 
 /// 插入当前位置的行内对象。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InlineObject {
     pub id: Option<String>,
     pub alt: String,

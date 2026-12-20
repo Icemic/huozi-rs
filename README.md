@@ -27,6 +27,7 @@
 - 支持 shaping 与 glyph-id SDF 图集
 - 支持多种文字效果，包括下划线、删除线、颜色等
 - 输出为图片或者纹理，并提供顶点坐标和纹理坐标，方便与任意渲染引擎集成
+- 提供可选 `editing` feature：支持纯文本输入与富文本编辑，包括光标、选区、IME、跨段编辑与缓存渲染
 - 完善支持[W3C 汉字排版需求](https://www.w3.org/TR/clreq/)，包括禁则、标点空间、断行与行调整
 
 ## GUI 调试
@@ -49,6 +50,7 @@
 - [x] W3C 中文排版需求（当前支持简体中文横排，其余开发中）
 - [x] 连字（ligature）
 - [x] 仿斜体、仿粗体
+- [x] 纯文本与富文本编辑（光标、选区、IME、跨段编辑与缓存渲染）
 - [x] 支持 Windows、macOS、Linux、Android、iOS、Web (WebAssembly) 平台
 
 欢迎任何 Issue 和 Pull Request！

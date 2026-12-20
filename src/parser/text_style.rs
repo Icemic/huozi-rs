@@ -5,7 +5,7 @@ use crate::de_str::impl_from_str_via_serde;
 use csscolorparser::Color;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TextStyle {
     // pub font_face: Font
@@ -52,7 +52,7 @@ pub enum FontSynthesis {
 }
 
 /// 行内范围与前一个文字边界的归属关系。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InlineAttachment {
     #[default]
@@ -62,7 +62,7 @@ pub enum InlineAttachment {
 
 impl_from_str_via_serde!(FontSynthesis, InlineAttachment);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StrokeStyle {
     pub stroke_color: Color,
@@ -113,7 +113,7 @@ impl FromStr for StrokeStyle {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShadowStyle {
     pub shadow_color: Color,

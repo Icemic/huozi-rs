@@ -299,7 +299,7 @@ impl<'de> Deserialize<'de> for FirstLineIndent {
 }
 
 /// This is the setting of the full text in a `box`, which is also known as `text window`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutStyle {
     /// The maximum width of the box, or `None` for no width limit.
