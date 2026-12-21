@@ -16,6 +16,7 @@ pub use rich_document::{RichDocument, RichInlineObject, RichParagraph, RichSpan,
 pub use rich_editor::{RichEditorLayout, RichTextEditor};
 pub use rich_selection::{DocumentCursor, DocumentSelection, DocumentSelectionGranularity};
 pub use rich_style::{ScopeKey, StyleState, StyleValueState, TextStyleField};
+pub use tiqian::core::geometry::{ScalarOffset, TextRange};
 pub use tiqian::editing::{
     Affinity, Cursor, Generation, Selection, SelectionGranularity, SplitText,
 };
