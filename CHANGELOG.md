@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.30.1 (2026-12-22)
+
+### New Features
+
+ - <csr-id-bc0992c5e2f14366ac3077d3c56986e8332b6080/> re-export text geometry types
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 1 commit contributed to the release.
+ - 1 day passed between releases.
+ - 1 commit was understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Re-export text geometry types ([`bc0992c`](https://github.com/Icemic/huozi-rs/commit/bc0992c5e2f14366ac3077d3c56986e8332b6080))
+</details>
+
 ## v0.30.0 (2026-12-21)
 
 ### New Features
@@ -18,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 4 commits contributed to the release.
+ - 5 commits contributed to the release.
  - 4 days passed between releases.
  - 4 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
@@ -30,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
+    - Release huozi v0.30.0 ([`b5465bc`](https://github.com/Icemic/huozi-rs/commit/b5465bc5c969f52c4a435afd4e04f66a216d5319))
     - Enable editing by default and upgrade tiqian ([`d467f1e`](https://github.com/Icemic/huozi-rs/commit/d467f1e596415c8d54d2fad84d33e3810a8b7323))
     - Add rich-text markup sync and formatting toolbar ([`b96e43c`](https://github.com/Icemic/huozi-rs/commit/b96e43cd0c9ad5b1482ab4bc647d00cb91ae9757))
     - Add rich text document editing support ([`0f61850`](https://github.com/Icemic/huozi-rs/commit/0f6185054923a326234fadc7b4055eb3025a5df7))
