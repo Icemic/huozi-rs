@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.30.0 (2026-12-21)
+
+### New Features
+
+ - <csr-id-d467f1e596415c8d54d2fad84d33e3810a8b7323/> enable editing by default and upgrade tiqian
+ - <csr-id-b96e43cd0c9ad5b1482ab4bc647d00cb91ae9757/> add rich-text markup sync and formatting toolbar
+ - <csr-id-0f6185054923a326234fadc7b4055eb3025a5df7/> add rich text document editing support
+ - <csr-id-70a0c100766a74e4d4e64d4222e65b1a7a4deb64/> add plain text editing support
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 4 commits contributed to the release.
+ - 4 days passed between releases.
+ - 4 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Enable editing by default and upgrade tiqian ([`d467f1e`](https://github.com/Icemic/huozi-rs/commit/d467f1e596415c8d54d2fad84d33e3810a8b7323))
+    - Add rich-text markup sync and formatting toolbar ([`b96e43c`](https://github.com/Icemic/huozi-rs/commit/b96e43cd0c9ad5b1482ab4bc647d00cb91ae9757))
+    - Add rich text document editing support ([`0f61850`](https://github.com/Icemic/huozi-rs/commit/0f6185054923a326234fadc7b4055eb3025a5df7))
+    - Add plain text editing support ([`70a0c10`](https://github.com/Icemic/huozi-rs/commit/70a0c100766a74e4d4e64d4222e65b1a7a4deb64))
+</details>
+
 ## v0.29.0 (2026-12-17)
 
 ### Chore
@@ -16,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 2 commits contributed to the release.
+ - 3 commits contributed to the release.
  - 9 days passed between releases.
  - 2 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
@@ -28,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
+    - Release huozi v0.29.0 ([`d8d461d`](https://github.com/Icemic/huozi-rs/commit/d8d461d0c9b53c4986285742b3964f770d337fa2))
     - Upgrade tiqian to 0.11 and use WesternText role ([`76a10be`](https://github.com/Icemic/huozi-rs/commit/76a10be49b3b55a153e5f49a5362f2df66c0c0ff))
     - Upgrade egui dependencies to 0.38 ([`7051238`](https://github.com/Icemic/huozi-rs/commit/7051238d978ece17b5ae0492ef94c383dc10aafa))
 </details>
