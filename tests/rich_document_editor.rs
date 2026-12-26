@@ -62,6 +62,33 @@ fn assert_outputs_equal(
 }
 
 #[test]
+fn rich_editor_preserves_br_markers_but_excludes_them_from_projected_input() {
+    let mut huozi = engine();
+    let mut editor =
+        editor_from_parsed(&huozi, "甲[br inlineEllipsis=More blockEllipsis=… /]乙\n丙");
+    editor.set_layout_style(LayoutStyle {
+        max_lines: Some(0),
+        inline_ellipsis: Some(huozi::layout::Ellipsis::new("…")),
+        block_ellipsis: Some(huozi::layout::Ellipsis::new("More")),
+        ..no_grid_layout()
+    });
+    let view = editor.layout(&mut huozi);
+    assert_eq!(2, view.paragraph_result(1).unwrap().lines.len());
+    for i in 0..2 {
+        let result = view.paragraph_result(i).unwrap();
+        assert_eq!(i32::MAX, result.input.constraints.max_lines());
+        assert!(result.input.paragraph_style.inline_ellipsis.is_none());
+        assert!(result.input.paragraph_style.block_ellipsis.is_none());
+    }
+    assert!(
+        editor
+            .document()
+            .to_markup()
+            .contains("inlineEllipsis=More")
+    );
+}
+
+#[test]
 fn multi_paragraph_navigation_and_cross_selection() {
     let mut huozi = engine();
     let mut editor = editor_from_parsed(&huozi, "abc def[br /]ghi jkl");

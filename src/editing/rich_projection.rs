@@ -463,6 +463,7 @@ mod tests {
                 &initial_style,
                 f32::INFINITY,
                 0,
+                0,
             );
             let direct_result = huozi.layout_engine_mut().layout(direct_input.layout_input);
             let projected_input = project_paragraph(

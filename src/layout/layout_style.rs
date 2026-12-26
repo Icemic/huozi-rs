@@ -298,15 +298,62 @@ impl<'de> Deserialize<'de> for FirstLineIndent {
     }
 }
 
-/// This is the setting of the full text in a `box`, which is also known as `text window`.
+/// 静态布局的行尾标记。空字符串仍执行截断，关闭省略需使用 `None`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ellipsis {
+    pub text: String,
+    /// 布局像素。正数预留行尾空间，负数允许越界。
+    pub offset: f64,
+}
+
+impl Ellipsis {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            offset: 0.0,
+        }
+    }
+
+    pub fn offset(mut self, offset: f64) -> Self {
+        self.offset = offset;
+        self
+    }
+}
+
+impl<'de> Deserialize<'de> for Ellipsis {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Text(String),
+            Marker {
+                text: String,
+                #[serde(default)]
+                offset: f64,
+            },
+        }
+        Ok(match Input::deserialize(deserializer)? {
+            Input::Text(text) => Self::new(text),
+            Input::Marker { text, offset } => Self { text, offset },
+        })
+    }
+}
+
+/// 整份文档的布局约束和段落默认值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutStyle {
-    /// The maximum width of the box, or `None` for no width limit.
+    /// 容器宽度上限，`None` 表示不限宽。
     pub box_width: Option<f64>,
-    /// The maximum height of the box, or `None` for no height limit.
+    /// 容器高度上限，`None` 表示不限高。
     pub box_height: Option<f64>,
-    /// The baseline-to-baseline line height as a multiplier of the paragraph base font size.
+    /// 静态文档的视觉行数上限，`None` 表示不限行。
+    pub max_lines: Option<u32>,
+    /// 超宽行的省略标记。
+    pub inline_ellipsis: Option<Ellipsis>,
+    /// 高度或行数不足时最后一个完整行的省略标记。
+    pub block_ellipsis: Option<Ellipsis>,
+    /// 相邻基线的距离，以段落基础字号的倍数表示。
     pub line_height: f64,
     /// 首行缩进：固定字数或交由策略自适应，单位 `ic`。
     pub indent: FirstLineIndent,
@@ -339,6 +386,9 @@ impl Default for LayoutStyle {
         Self {
             box_width: None,
             box_height: None,
+            max_lines: None,
+            inline_ellipsis: None,
+            block_ellipsis: None,
             line_height: 1.5,
             indent: FirstLineIndent::default(),
             first_line_indent_policy: MeasureAdaptiveFirstLineIndent::default(),

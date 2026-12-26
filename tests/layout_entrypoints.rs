@@ -20,6 +20,52 @@ fn text(element: &UnitVertices) -> &TextVertices {
 }
 
 #[test]
+fn static_entrypoints_apply_line_limit_and_empty_markers() {
+    let mut huozi = engine();
+    let style = TextStyle::default();
+    let layout = LayoutStyle {
+        box_width: Some(64.0),
+        max_lines: Some(1),
+        block_ellipsis: Some(huozi::layout::Ellipsis::new("").offset(32.0)),
+        ..Default::default()
+    };
+    let segments = vec![Segment::dummy("甲乙\n丙")];
+    let spans = vec![TextSpan {
+        runs: vec![TextRun {
+            text: "甲乙\n丙".to_owned(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let outputs = [
+        huozi.layout(&layout, &spans, ColorSpace::SRGB),
+        huozi
+            .layout_plain(&segments, &layout, &style, ColorSpace::SRGB)
+            .unwrap(),
+        huozi
+            .layout_parse(&segments, &layout, &style, ColorSpace::SRGB, None)
+            .unwrap(),
+        huozi
+            .layout_parse_with::<'<', '>'>(&segments, &layout, &style, ColorSpace::SRGB, None)
+            .unwrap(),
+    ];
+    for output in outputs {
+        assert_eq!(1, output.glyphs.len());
+        assert_eq!(0, text(&output.glyphs[0]).row);
+    }
+    let output = huozi
+        .layout_parse(
+            &vec![Segment::dummy("甲[br /]乙[br /]丙")],
+            &layout,
+            &style,
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert_eq!(1, output.glyphs.len());
+}
+
+#[test]
 fn layout_parse_uses_tiqian_for_rich_text_and_source_spans() {
     let segments = vec![Segment {
         id: Some(SegmentId::Lite(3)),

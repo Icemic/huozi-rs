@@ -162,6 +162,7 @@ fn primary_attribute(tag: &str) -> &str {
 fn parse_value<const OPEN: char, const CLOSE: char>(
     chars: &[char],
     mut index: usize,
+    marker_text: bool,
 ) -> Option<(String, usize, usize, usize)> {
     index = skip_space(chars, index);
     let start = index;
@@ -176,12 +177,15 @@ fn parse_value<const OPEN: char, const CLOSE: char>(
             }
             if *current == '\\' {
                 let escaped = *chars.get(index + 1)?;
-                if escaped == quote || escaped == '\\' {
-                    value.push(escaped);
-                    index += 2;
-                    continue;
-                }
-                return None;
+                // 标记可包含硬换行，但标签头本身不能跨行。
+                value.push(match escaped {
+                    ch if ch == quote || ch == '\\' => ch,
+                    'r' if marker_text => '\r',
+                    'n' if marker_text => '\n',
+                    _ => return None,
+                });
+                index += 2;
+                continue;
             }
             if matches!(current, '\r' | '\n') {
                 return None;
@@ -256,7 +260,7 @@ fn parse_tag_head<const OPEN: char, const CLOSE: char>(
             }
             Some('=') if attributes.is_empty() => {
                 let Some((value, value_start, value_end, next)) =
-                    parse_value::<OPEN, CLOSE>(chars, index + 1)
+                    parse_value::<OPEN, CLOSE>(chars, index + 1, false)
                 else {
                     return TagHeadResult::Malformed { end: chars.len() };
                 };
@@ -281,8 +285,10 @@ fn parse_tag_head<const OPEN: char, const CLOSE: char>(
                         end: malformed_tag_end::<OPEN, CLOSE>(chars, start),
                     };
                 }
+                let marker_text =
+                    tag == "br" && matches!(name.as_str(), "inlineEllipsis" | "blockEllipsis");
                 let Some((value, value_start, value_end, next)) =
-                    parse_value::<OPEN, CLOSE>(chars, equals + 1)
+                    parse_value::<OPEN, CLOSE>(chars, equals + 1, marker_text)
                 else {
                     return TagHeadResult::Malformed { end: chars.len() };
                 };

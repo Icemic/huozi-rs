@@ -4,9 +4,10 @@ use tiqian::api::{
 };
 use tiqian::core::geometry::{LayoutConstraints, ScalarOffset, TextRange};
 use tiqian::core::text_model::{
-    DecorationKind as TiqianDecorationKind, FontSynthesis as TiqianFontSynthesis,
-    InlineAttachment as TiqianInlineAttachment, InlineBoxOuterSpacing,
-    InlineObjectBoundaryAdjustment, LastLineAlignment as TiqianLastLineAlignment, LayoutInput,
+    DecorationKind as TiqianDecorationKind, Ellipsis as TiqianEllipsis,
+    FontSynthesis as TiqianFontSynthesis, InlineAttachment as TiqianInlineAttachment,
+    InlineBoxOuterSpacing, InlineObjectBoundaryAdjustment,
+    LastLineAlignment as TiqianLastLineAlignment, LayoutInput,
     LineLengthGrid as TiqianLineLengthGrid,
     MeasureAdaptiveFirstLineIndent as TiqianMeasureAdaptiveFirstLineIndent, ParagraphStyle,
     RichTextBackgroundMetricPolicy, RichTextBackgroundPaint, RichTextLayer, RichTextLayerKind,
@@ -18,7 +19,7 @@ use tiqian::core::text_model::{
 use tiqian::core::units::Ic;
 
 use crate::layout::{
-    FirstLineIndent, LayoutStyle, LineLengthGrid, MeasureAdaptiveFirstLineIndent,
+    Ellipsis, FirstLineIndent, LayoutStyle, LineLengthGrid, MeasureAdaptiveFirstLineIndent,
     ParagraphAlignment, RubyLineHeightMode, TabSize, TextWrapMode, WhiteSpaceMode, WritingMode,
 };
 use crate::parser::{
@@ -80,36 +81,13 @@ impl HuoziTiqianInputAdapter {
         layout_style: &LayoutStyle,
         initial_text_style: &TextStyle,
     ) -> HuoziTiqianInput {
-        let max_width = layout_style
-            .box_width
-            .map_or(f32::INFINITY, |width| width as f32);
-        let constraints = match layout_style.box_height {
-            Some(max_height) => LayoutConstraints::with_max_height(max_width, max_height as f32),
-            None => LayoutConstraints::with_defaults(max_width),
-        };
-        let paragraph_style = ParagraphStyle::builder()
-            .line_height(Some(
-                (initial_text_style.font_size * layout_style.line_height) as f32,
-            ))
-            .first_line_indent(layout_style.indent.to_ic())
-            .first_line_indent_policy(layout_style.first_line_indent_policy.into())
-            .block_indent(Ic {
-                count: layout_style.block_indent as f32,
-            })
-            .last_line_alignment(tiqian_last_line_alignment(layout_style, None))
-            .writing_mode(layout_style.writing_mode.into())
-            .white_space(layout_style.white_space.into())
-            .text_wrap(layout_style.text_wrap.into())
-            .tab_size(layout_style.tab_size.into())
-            .line_length_grid(layout_style.line_length_grid.into())
-            .ruby_line_height_mode(layout_style.ruby_line_height_mode.into())
-            .inline_object_minimum_clearance_em(layout_style.inline_object_minimum_clearance as f32)
-            .emphasis_dot_gap_em(layout_style.emphasis_dot_gap as f32)
-            .build();
-        let mut builder = ParagraphBuilder::new(constraints);
-        builder
-            .text_style(tiqian_text_style(initial_text_style))
-            .paragraph_style(paragraph_style);
+        let mut builder = static_paragraph_builder(
+            layout_style,
+            initial_text_style,
+            &ParagraphStyleOverride::default(),
+            layout_style.box_height.unwrap_or(f64::INFINITY) as f32,
+            0,
+        );
 
         let mut state = LoweringState::new();
         let continuity = 0;
@@ -141,29 +119,22 @@ impl HuoziTiqianInputAdapter {
 
     /// 适配一个结构化段落。
     ///
-    /// `max_height` 是该段可用的文档高度；`continuity_base` 是本段起可用的连续范围身份起点。
+    /// `max_height` 是文档余高，`used_rows` 是已用行数，`continuity_base` 是本段的连续范围身份起点。
     pub(crate) fn adapt_paragraph(
         paragraph: &ParsedParagraph,
         layout_style: &LayoutStyle,
         initial_text_style: &TextStyle,
         max_height: f32,
+        used_rows: u32,
         continuity_base: u32,
     ) -> HuoziTiqianInput {
-        let max_width = layout_style
-            .box_width
-            .map_or(f32::INFINITY, |width| width as f32);
-        let constraints = match layout_style.box_height {
-            Some(_) => LayoutConstraints::with_max_height(max_width, max_height),
-            None => LayoutConstraints::with_defaults(max_width),
-        };
-        let mut builder = ParagraphBuilder::new(constraints);
-        builder
-            .text_style(tiqian_text_style(initial_text_style))
-            .paragraph_style(paragraph_style(
-                layout_style,
-                initial_text_style,
-                &paragraph.paragraph_style,
-            ));
+        let mut builder = static_paragraph_builder(
+            layout_style,
+            initial_text_style,
+            &paragraph.paragraph_style,
+            max_height,
+            used_rows,
+        );
 
         let mut state = LoweringState::new();
         let mut continuity = continuity_base;
@@ -434,6 +405,36 @@ impl From<crate::parser::FontSynthesis> for TiqianFontSynthesis {
             crate::parser::FontSynthesis::All => TiqianFontSynthesis::ALL,
         }
     }
+}
+
+/// 静态入口共用文档约束和标记配置。编辑投影只取下方的基础段落样式。
+fn static_paragraph_builder(
+    layout: &LayoutStyle,
+    text: &TextStyle,
+    overrides: &ParagraphStyleOverride,
+    max_height: f32,
+    used_rows: u32,
+) -> ParagraphBuilder {
+    let max_width = layout.box_width.unwrap_or(f64::INFINITY) as f32;
+    let max_lines = layout.max_lines.map_or(i32::MAX, |limit| {
+        limit.saturating_sub(used_rows).min(i32::MAX as u32) as i32
+    });
+    let mut style = paragraph_style(layout, text, overrides);
+    let resolve = |marker: &Option<Option<Ellipsis>>, default: &Option<Ellipsis>| {
+        marker
+            .as_ref()
+            .unwrap_or(default)
+            .as_ref()
+            .map(|value| TiqianEllipsis::new(value.text.as_str()).offset(value.offset as f32))
+    };
+    style.inline_ellipsis = resolve(&overrides.inline_ellipsis, &layout.inline_ellipsis);
+    style.block_ellipsis = resolve(&overrides.block_ellipsis, &layout.block_ellipsis);
+    let mut builder =
+        ParagraphBuilder::new(LayoutConstraints::new(max_width, max_height, max_lines));
+    builder
+        .text_style(tiqian_text_style(text))
+        .paragraph_style(style);
+    builder
 }
 
 pub(crate) fn paragraph_style(
@@ -940,6 +941,7 @@ mod tests {
             &TextStyle::default(),
             f32::INFINITY,
             0,
+            0,
         );
 
         assert_eq!(
@@ -995,6 +997,7 @@ mod tests {
             &TextStyle::default(),
             f32::INFINITY,
             0,
+            0,
         );
 
         assert_eq!(input.layout_input.content.text.as_str(), "甲锚");
@@ -1021,6 +1024,51 @@ mod tests {
             input.source_map.entries[1].source_range.segment_id,
             Some(SegmentId::Lite(2))
         );
+    }
+
+    #[test]
+    fn static_ellipsis_overrides_are_independent_of_the_editing_style() {
+        let layout = LayoutStyle {
+            box_width: Some(200.0),
+            box_height: Some(100.0),
+            max_lines: Some(3),
+            inline_ellipsis: Some(Ellipsis::new("中 More\r\n文").offset(-3.5)),
+            block_ellipsis: Some(Ellipsis::new("……").offset(12.0)),
+            ..Default::default()
+        };
+        let text = TextStyle::default();
+        let plain = HuoziTiqianInputAdapter::adapt(&[], &layout, &text).layout_input;
+        assert_eq!(3, plain.constraints.max_lines());
+        assert_eq!(100.0, plain.constraints.max_height());
+        assert_eq!(
+            Some(TiqianEllipsis::new("中 More\r\n文").offset(-3.5)),
+            plain.paragraph_style.inline_ellipsis
+        );
+        assert_eq!(
+            Some(TiqianEllipsis::new("……").offset(12.0)),
+            plain.paragraph_style.block_ellipsis
+        );
+
+        let mut paragraph = ParsedParagraph::default();
+        paragraph.paragraph_style.inline_ellipsis = Some(None);
+        let rich = HuoziTiqianInputAdapter::adapt_paragraph(&paragraph, &layout, &text, 52.0, 1, 0)
+            .layout_input;
+        assert_eq!(52.0, rich.constraints.max_height());
+        assert_eq!(2, rich.constraints.max_lines());
+        assert_eq!(None, rich.paragraph_style.inline_ellipsis);
+        assert_eq!(
+            plain.paragraph_style.block_ellipsis,
+            rich.paragraph_style.block_ellipsis
+        );
+        paragraph.paragraph_style.block_ellipsis = Some(Some(Ellipsis::new("").offset(-1.0)));
+        let rich = HuoziTiqianInputAdapter::adapt_paragraph(&paragraph, &layout, &text, 52.0, 1, 0)
+            .layout_input;
+        assert_eq!(
+            Some(TiqianEllipsis::new("").offset(-1.0)),
+            rich.paragraph_style.block_ellipsis
+        );
+        let editing = paragraph_style(&layout, &text, &paragraph.paragraph_style);
+        assert!(editing.inline_ellipsis.is_none() && editing.block_ellipsis.is_none());
     }
 
     #[test]
@@ -1085,6 +1133,7 @@ mod tests {
             &layout_style,
             &TextStyle::default(),
             f32::INFINITY,
+            0,
             0,
         );
         let style = input.layout_input.paragraph_style;

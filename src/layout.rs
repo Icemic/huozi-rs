@@ -144,6 +144,12 @@ impl Huozi {
     ) -> RichTextLayoutOutput {
         let mut document = DocumentBuilder::new();
         for paragraph in &text.paragraphs {
+            if layout_style
+                .max_lines
+                .is_some_and(|limit| document.rows >= limit)
+            {
+                break;
+            }
             // 空段占一行高度：它没有行内内容，Tiqian 对空输入返回零行。
             if paragraph.nodes.is_empty() {
                 document.push_empty_paragraph(layout_style, initial_text_style, paragraph);
@@ -157,6 +163,7 @@ impl Huozi {
                 layout_style,
                 initial_text_style,
                 remaining,
+                document.rows,
                 document.next_continuity(),
             );
             document.append_input(self, input, &color_space, Some(remaining));

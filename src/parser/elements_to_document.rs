@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use crate::layout::ParagraphAlignment;
+use crate::layout::{Ellipsis, ParagraphAlignment};
 use crate::parser::{
     Attribute, BackgroundStyle, DecorationKind, Element, InlineBoxSpacing, InlineBoxStyle,
     InlineCodeStyle, InlineNode, InlineObject, InlineObjectBoundary, InlineScopeKind, LinePattern,
@@ -612,8 +612,29 @@ fn inline_object(
 }
 
 fn apply_paragraph_attributes(style: &mut ParagraphStyleOverride, attributes: &[Attribute]) {
+    // 偏移与文字在同一个标签内配对，属性顺序不影响结果。
+    let mut inline = None;
+    let mut block = None;
+    let mut inline_offset = 0.0;
+    let mut block_offset = 0.0;
     for attribute in attributes {
         match attribute.name.as_str() {
+            "inlineEllipsis" => inline = Some(Some(attribute.value.as_str())),
+            "blockEllipsis" => block = Some(Some(attribute.value.as_str())),
+            "inlineEllipsisOffset" => update_value(
+                &attribute.value,
+                &mut inline_offset,
+                "inline ellipsis offset",
+            ),
+            "blockEllipsisOffset" => {
+                update_value(&attribute.value, &mut block_offset, "block ellipsis offset")
+            }
+            "clearInlineEllipsis" | "clearBlockEllipsis" => match attribute.value.as_str() {
+                "true" if attribute.name == "clearInlineEllipsis" => inline = Some(None),
+                "true" => block = Some(None),
+                "false" => {}
+                _ => log::warn!("invalid ellipsis clear flag"),
+            },
             "indent" => {
                 update_optional_value(&attribute.value, &mut style.indent, "paragraph indent")
             }
@@ -690,6 +711,12 @@ fn apply_paragraph_attributes(style: &mut ParagraphStyleOverride, attributes: &[
             ),
             _ => log::warn!("unrecognized paragraph attribute `{}`", attribute.name),
         }
+    }
+    if let Some(text) = inline {
+        style.inline_ellipsis = Some(text.map(|value| Ellipsis::new(value).offset(inline_offset)));
+    }
+    if let Some(text) = block {
+        style.block_ellipsis = Some(text.map(|value| Ellipsis::new(value).offset(block_offset)));
     }
 }
 

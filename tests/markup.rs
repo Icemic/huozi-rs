@@ -59,6 +59,62 @@ fn assert_outputs_equal(
 const FULL_SAMPLE: &str = r##"甲[span font="Inter Variable, Source Han Sans SC" size=27.5 weight=700 fontSynthesis=style locale=zh-Hans baseline=-2 attach=previous color="rgba(18, 52, 86, 1)" strokeColor="rgba(154, 188, 222, 1)" strokeWidth=1.5 shadowColor="rgba(17, 34, 51, 0.5)" shadowOffsetX=1 shadowOffsetY=1.5 shadowBlur=2 shadowWidth=1]样[/span][italic]斜[/italic][background color="#FFF3BF" strokeColor="#0EA5E9" strokeWidth=1 shadowColor="#00000099" shadowOffsetX=2 shadowOffsetY=2 shadowBlur=2 shadowWidth=1 paddingX=6 paddingY=2 radius=8 continuationRadius=4 clearance=1 metricPolicy=uniform-text-style]背[underline color="#1677FF" thickness=1.5 pattern=dashed dashLength=3 gapLength=2 strokeColor="#0EA5E9" strokeWidth=1 shadowColor="#00000099" shadowOffsetX=1 shadowOffsetY=1 shadowBlur=2 shadowWidth=1 clearance=0.5]下[/underline][/background][lineThrough color="#666666" thickness=2 pattern=dotted gapLength=2]删[/lineThrough][ruby text="tí qiàn" font="Inter Variable, Source Han Sans SC" locale=zh-Hans]提椠[/ruby][bopomofo text="ㄊㄧˊ"]提[/bopomofo][emphasis]重[/emphasis][mourning]亡[/mourning][properNoun]专[/properNoun][bookTitle]书[/bookTitle][link id="l1" target="https://example.com/a?x=1&y=2"]链[/link][technical]技[/technical][code font="Fira Code" color="#1E1E23" paddingX=4 paddingY=2 radius=3]码[/code][noAutoSpace]排[/noAutoSpace][box start=2 end=3 spacing=source]盒[/box][object id="obj" alt="图\"标" width=16 ascent=12 descent=4 /]尾[[方括号]][br indent=2 firstLineIndentPolicy="10,1,3" lineHeight=36 blockIndent=1 align=center lineLengthGrid=false lineLengthGridBodyAlignment=default writingMode=vertical-rl whiteSpace=preserve textWrap=no-wrap tabSize=4 rubyLineHeightMode=uniform-paragraph inlineObjectMinimumClearance=0.3 emphasisDotGap=0.4 /]第二段[br /][br /]末段"##;
 
 #[test]
+fn markup_round_trips_ellipsis_inheritance_clear_and_empty_text() {
+    let huozi = engine();
+    let style = TextStyle::default();
+    let source = r#"甲<br inlineEllipsisOffset=-2.5 inlineEllipsis='中 "[]" \\ …' blockEllipsis=none blockEllipsisOffset=12 />乙<br />丙<br clearInlineEllipsis=true blockEllipsis="" />丁<br inlineEllipsis=false clearBlockEllipsis=true />"#;
+    let parsed = huozi
+        .parse_text_with::<'<', '>'>(&vec![Segment::dummy(source)], &style, None)
+        .unwrap();
+    let doc = RichDocument::from_parsed_text(&parsed, &style);
+    let p = &doc.paragraphs;
+    assert_eq!(5, p.len());
+    assert_eq!(None, p[0].paragraph_style.inline_ellipsis);
+    assert_eq!(None, p[0].paragraph_style.block_ellipsis);
+    assert_eq!(p[1].paragraph_style, p[2].paragraph_style);
+    let marker = p[1]
+        .paragraph_style
+        .inline_ellipsis
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert_eq!(r#"中 "[]" \ …"#, marker.text);
+    assert_eq!(-2.5, marker.offset);
+    assert_eq!(Some(None), p[3].paragraph_style.inline_ellipsis);
+    assert_eq!(
+        Some(Some(huozi::layout::Ellipsis::new(""))),
+        p[3].paragraph_style.block_ellipsis
+    );
+    assert_eq!(
+        Some(Some(huozi::layout::Ellipsis::new("false"))),
+        p[4].paragraph_style.inline_ellipsis
+    );
+    assert_eq!(Some(None), p[4].paragraph_style.block_ellipsis);
+    let markup = doc.to_markup();
+    assert!(markup.contains("inlineEllipsisOffset=-2.5"), "{markup}");
+    assert!(markup.contains("blockEllipsisOffset=12"));
+    assert!(markup.contains("clearInlineEllipsis=true"));
+    assert!(markup.contains("clearBlockEllipsis=true"));
+    assert!(markup.contains("blockEllipsis=\"\""));
+    let reparsed = parse_document(&huozi, &markup, &style);
+    assert_eq!(doc, reparsed);
+    assert_eq!(markup, reparsed.to_markup());
+}
+
+#[test]
+fn markup_round_trips_marker_line_breaks_without_breaking_the_tag() {
+    let huozi = engine();
+    let style = TextStyle::default();
+    let mut doc = parse_document(&huozi, "甲[br /]乙", &style);
+    doc.paragraphs[1].paragraph_style.block_ellipsis =
+        Some(Some(huozi::layout::Ellipsis::new("…\r\n展开\\n")));
+    let markup = doc.to_markup();
+    assert!(!markup.contains(['\r', '\n']), "{markup}");
+    assert_eq!(doc, parse_document(&huozi, &markup, &style));
+}
+
+#[test]
 fn markup_round_trips_full_sample_and_is_stable() {
     let huozi = engine();
     let initial_style = TextStyle::default();

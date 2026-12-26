@@ -35,6 +35,28 @@ fn layout_no_grid() -> LayoutStyle {
 }
 
 #[test]
+fn plain_editor_input_ignores_static_line_and_marker_settings() {
+    let mut huozi = engine();
+    let mut editor = plain_editor(
+        TextStyle::default(),
+        LayoutStyle {
+            box_width: Some(64.0),
+            max_lines: Some(0),
+            inline_ellipsis: Some(huozi::layout::Ellipsis::new("…")),
+            block_ellipsis: Some(huozi::layout::Ellipsis::new("…")),
+            ..layout_no_grid()
+        },
+        "甲乙\n丙",
+    );
+    let view = editor.layout(&mut huozi);
+    let result = view.result();
+    assert_eq!(2, result.lines.len());
+    assert_eq!(i32::MAX, result.input.constraints.max_lines());
+    assert!(result.input.paragraph_style.inline_ellipsis.is_none());
+    assert!(result.input.paragraph_style.block_ellipsis.is_none());
+}
+
+#[test]
 fn plain_editor_empty_input_exposes_caret_geometry_and_ime_area() {
     let mut huozi = engine();
     let mut editor = PlainEditor::new(TextStyle::default());

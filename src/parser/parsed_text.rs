@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::de_str::impl_from_str_via_serde;
 use crate::layout::{
-    FirstLineIndent, MeasureAdaptiveFirstLineIndent, ParagraphAlignment, TextWrapMode,
+    Ellipsis, FirstLineIndent, MeasureAdaptiveFirstLineIndent, ParagraphAlignment, TextWrapMode,
     WhiteSpaceMode, WritingMode,
 };
 use crate::parser::{ShadowStyle, SourceRange, StrokeStyle, TextRun, TextStyle};
@@ -26,6 +26,10 @@ pub struct ParsedParagraph {
 /// 后续段落相对前一段的样式覆盖。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParagraphStyleOverride {
+    /// 外层 `None` 使用文档默认值，`Some(None)` 在该段关闭行内省略。
+    pub inline_ellipsis: Option<Option<Ellipsis>>,
+    /// 与行内省略独立；空字符串是启用截断的零宽标记。
+    pub block_ellipsis: Option<Option<Ellipsis>>,
     pub indent: Option<FirstLineIndent>,
     pub first_line_indent_policy: Option<MeasureAdaptiveFirstLineIndent>,
     pub line_height: Option<f32>,

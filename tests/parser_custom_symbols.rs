@@ -28,6 +28,26 @@ fn custom_symbols_preserve_attributes_and_nesting() {
 }
 
 #[test]
+fn only_br_marker_values_accept_escaped_line_breaks() {
+    let elements = parse_with::<'【', '】'>(&Segment::dummy(
+        r#"【br inlineEllipsis="中\n文" blockEllipsis='…\r\nMore' /】"#,
+    ))
+    .unwrap();
+    let Element::SelfClosing { attributes, .. } = &elements[0] else {
+        panic!("expected br");
+    };
+    assert_eq!("中\n文", attributes[0].value);
+    assert_eq!("…\r\nMore", attributes[1].value);
+    for source in [
+        r#"【br align="a\nb" /】"#,
+        r#"【span inlineEllipsis="a\nb" /】"#,
+    ] {
+        let elements = parse_with::<'【', '】'>(&Segment::dummy(source)).unwrap();
+        assert!(matches!(&elements[0], Element::Text { content, .. } if content == source));
+    }
+}
+
+#[test]
 fn custom_symbols_keep_escaped_text() {
     let elements = parse_with::<'【', '】'>(&Segment::dummy("【【标签】】")).unwrap();
     assert!(matches!(&elements[0], Element::Text { content, .. } if content == "【标签】"));

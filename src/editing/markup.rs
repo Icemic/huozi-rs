@@ -423,6 +423,31 @@ fn text_style_diff_attrs(
 
 fn push_br(out: &mut String, style: &ParagraphStyleOverride) {
     let mut attrs = Vec::new();
+    for (value, text, offset, clear) in [
+        (
+            &style.inline_ellipsis,
+            "inlineEllipsis",
+            "inlineEllipsisOffset",
+            "clearInlineEllipsis",
+        ),
+        (
+            &style.block_ellipsis,
+            "blockEllipsis",
+            "blockEllipsisOffset",
+            "clearBlockEllipsis",
+        ),
+    ] {
+        match value {
+            Some(Some(marker)) => {
+                attrs.push((text, marker.text.clone()));
+                if marker.offset != 0.0 {
+                    attrs.push((offset, format_f64(marker.offset)));
+                }
+            }
+            Some(None) => attrs.push((clear, "true".to_owned())),
+            None => {}
+        }
+    }
     if let Some(indent) = style.indent {
         attrs.push(("indent", first_line_indent_str(indent)));
     }
@@ -578,11 +603,15 @@ fn push_attrs(out: &mut String, attrs: &[(&'static str, String)]) {
         out.push(' ');
         out.push_str(name);
         out.push('=');
-        push_attr_value(out, value);
+        push_attr_value(
+            out,
+            value,
+            matches!(*name, "inlineEllipsis" | "blockEllipsis"),
+        );
     }
 }
 
-fn push_attr_value(out: &mut String, value: &str) {
+fn push_attr_value(out: &mut String, value: &str, marker_text: bool) {
     let needs_quote = value.is_empty()
         || value.chars().any(|ch| {
             ch.is_whitespace() || matches!(ch, '[' | ']' | '=' | '/' | '\'' | '"' | '\\')
@@ -596,6 +625,8 @@ fn push_attr_value(out: &mut String, value: &str) {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\r' if marker_text => out.push_str("\\r"),
+            '\n' if marker_text => out.push_str("\\n"),
             _ => out.push(ch),
         }
     }
