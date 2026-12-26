@@ -32,7 +32,7 @@ pub struct ShapeVertices {
     pub fill: Vec<Vertex>,
 }
 
-/// 正文、拼音注音或注音符号的 SDF 四边形。建议按 shadow、stroke、fill 的顺序绘制。
+/// 正文、行尾标记、拼音注音或注音符号的 SDF 四边形。建议按 shadow、stroke、fill 的顺序绘制。
 #[derive(Debug, Clone)]
 pub struct TextVertices {
     /// 阴影层顶点。
@@ -59,12 +59,14 @@ pub struct TextVertices {
     pub role: TextRole,
 }
 
-/// 文字在富文本中的角色。三者共用同一个 SDF 图集与文字 shader。
+/// 文字在富文本中的角色。各角色共用同一个 SDF 图集与文字 shader。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextRole {
     Body,
     Ruby,
     Bopomofo,
+    /// 合成的行尾标记。整枚标记共用一列，不属于任何来源段。
+    Ellipsis,
 }
 
 /// 一个排版单元对某个连续背景范围的贡献。

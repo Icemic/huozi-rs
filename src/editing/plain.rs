@@ -399,6 +399,8 @@ impl<'a> EditorLayout<'a> {
             output.glyphs,
             &output.glyph_segments,
             output.interactions,
+            false,
+            Vec::new(),
             output.width,
             output.height,
         )

@@ -27,6 +27,76 @@ fn layout(huozi: &mut Huozi, text: &str, layout_style: &LayoutStyle) -> RichText
         .unwrap()
 }
 
+#[test]
+fn ellipsis_reuses_text_paints_and_shifted_glyph_origin() {
+    let mut huozi = setup();
+    let style = LayoutStyle {
+        box_width: Some(64.0),
+        text_wrap: huozi::layout::TextWrapMode::NoWrap,
+        inline_ellipsis: Some(huozi::layout::Ellipsis::new("末")),
+        ..Default::default()
+    };
+    let span = "[span size=24 baseline=-5 color=#FF0000 strokeColor=#00FF00 strokeWidth=1 shadowColor=#0000FF shadowOffsetX=1 shadowOffsetY=2]";
+    let output = layout(&mut huozi, &format!("{span}甲乙丙丁[/span]"), &style);
+    let reference = layout(&mut huozi, &format!("{span}甲末[/span]"), &style);
+    assert_eq!(2, output.glyphs.len());
+    let (UnitVertices::Text(marker), UnitVertices::Text(expected)) =
+        (&output.glyphs[1], &reference.glyphs[1])
+    else {
+        panic!()
+    };
+    assert_eq!(0.25, marker.scale_ratio);
+    assert_eq!(expected.fill[0].position, marker.fill[0].position);
+    assert_eq!([1.0, 0.0, 0.0, 1.0], marker.fill[0].color);
+    assert_eq!([0.0, 1.0, 0.0, 1.0], marker.stroke.unwrap()[0].color);
+    assert_eq!([0.0, 0.0, 1.0, 1.0], marker.shadow.unwrap()[0].color);
+}
+
+#[test]
+fn ellipsis_extends_only_paint_layers_not_link_or_hidden_objects() {
+    let mut huozi = setup();
+    let output = layout(
+        &mut huozi,
+        "[link id=show target=a][background color=#FF0000][underline][lineThrough]甲乙丙[/lineThrough][/underline][/background][/link][link id=hidden target=b][ruby text=yin]音[/ruby][/link][emphasis]字[/emphasis][object id=obj alt=图 width=40 ascent=16 descent=4 /]",
+        &LayoutStyle {
+            box_width: Some(64.0),
+            text_wrap: huozi::layout::TextWrapMode::NoWrap,
+            inline_ellipsis: Some(huozi::layout::Ellipsis::new("末")),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        2,
+        output
+            .glyphs
+            .iter()
+            .filter(|g| matches!(g, UnitVertices::Text(_)))
+            .count()
+    );
+    assert_eq!(1, backgrounds(&output).len());
+    assert_eq!(64.0, backgrounds(&output)[0].rect.right);
+    let ends: Vec<_> = output
+        .glyphs
+        .iter()
+        .filter_map(|g| match g {
+            UnitVertices::Line(line) => Some(line.right),
+            _ => None,
+        })
+        .collect();
+    assert_eq!([64.0, 64.0], ends.as_slice());
+    assert!(decorations(&output).is_empty());
+    assert!(
+        !output
+            .glyphs
+            .iter()
+            .any(|g| matches!(g, UnitVertices::InlineObject(_)))
+    );
+    assert_eq!(1, output.interactions.len());
+    assert_eq!("show", output.interactions[0].id);
+    assert_eq!(1, output.interactions[0].areas.len());
+    assert_eq!(32.0, output.interactions[0].areas[0].rect.right);
+}
+
 /// 元素里全部顶点的横向跨度。
 fn span(vertices: &[Vertex]) -> (f32, f32) {
     vertices

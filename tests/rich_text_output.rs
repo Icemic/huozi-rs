@@ -3,7 +3,7 @@
 use huozi::{
     FontSource, Huozi,
     glyph_vertices::{DecorationShape, TextRole, UnitVertices},
-    layout::{ColorSpace, LayoutStyle},
+    layout::{ColorSpace, Ellipsis, EllipsisDirection, LayoutStyle, LineLengthGrid, TextWrapMode},
     parser::{Segment, SegmentId, TextStyle},
 };
 use std::collections::HashMap;
@@ -117,6 +117,238 @@ fn fill_span(background: &huozi::glyph_vertices::BackgroundVertices) -> Option<(
     span
 }
 
+fn nowrap(width: f64, marker: &str) -> LayoutStyle {
+    LayoutStyle {
+        box_width: Some(width),
+        line_length_grid: LineLengthGrid::with_enabled(false),
+        text_wrap: TextWrapMode::NoWrap,
+        inline_ellipsis: Some(Ellipsis::new(marker)),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn ellipsis_without_body_uses_column_zero_and_default_paints() {
+    let mut huozi = engine();
+    let style = TextStyle {
+        fill_color: csscolorparser::Color::from_rgba8(255, 0, 0, 255),
+        ..Default::default()
+    };
+    let output = huozi
+        .layout_parse(
+            &vec![Segment {
+                id: Some(SegmentId::Lite(7)),
+                content: "[span size=48 color=#00FF00]甲乙[/span]".into(),
+            }],
+            &nowrap(32.0, "末"),
+            &style,
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert_eq!(vec![(0, 0)], text_positions(&output));
+    let UnitVertices::Text(marker) = &output.glyphs[0] else {
+        panic!()
+    };
+    assert_eq!([1.0, 0.0, 0.0, 1.0], marker.fill[0].color);
+    assert_eq!(TextRole::Ellipsis, marker.role);
+    assert_eq!(32, marker.width);
+    assert!(output.segment_glyph_spans.is_empty());
+    assert!(output.interactions.is_empty());
+}
+
+#[test]
+fn ellipsis_is_one_unsourced_column_between_two_ranges_of_one_segment() {
+    let output = engine()
+        .layout_parse(
+            &vec![Segment {
+                id: Some(SegmentId::Lite(9)),
+                content: "甲乙丙丁\n戊".into(),
+            }],
+            &nowrap(96.0, "更多"),
+            &TextStyle::default(),
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        vec![(0, 0), (0, 1), (0, 1), (1, 0)],
+        text_positions(&output)
+    );
+    let spans = &output.segment_glyph_spans;
+    assert_eq!(2, spans.len());
+    assert_eq!(0..1, spans[0].glyph_range);
+    assert_eq!(3..4, spans[1].glyph_range);
+    assert!(spans.iter().all(|s| s.segment_id == SegmentId::Lite(9)));
+}
+
+#[test]
+fn ellipsis_replays_western_and_cjk_faces_in_one_column() {
+    use huozi::FontSourceKind;
+    let mut huozi = Huozi::new(vec![
+        FontSource::new(CJK_FONT.to_vec()).with_kind(FontSourceKind::Cjk),
+        FontSource::new(include_bytes!("../resources/fonts/InterVariable.ttf").to_vec())
+            .with_kind(FontSourceKind::Western),
+    ])
+    .unwrap();
+    let mut render = |s: &str, style: &LayoutStyle| {
+        huozi
+            .layout_parse(
+                &vec![Segment::dummy(s)],
+                style,
+                &TextStyle::default(),
+                ColorSpace::SRGB,
+                None,
+            )
+            .unwrap()
+    };
+    let reference = render("A末", &LayoutStyle::default());
+    let output = render("甲乙丙", &nowrap(64.0, "A末"));
+    assert_eq!(vec![(0, 0), (0, 0)], text_positions(&output));
+    assert_eq!(2, reference.glyphs.len());
+    for (glyph, original) in output.glyphs.iter().zip(&reference.glyphs) {
+        let (UnitVertices::Text(glyph), UnitVertices::Text(original)) = (glyph, original) else {
+            panic!()
+        };
+        assert_eq!(TextRole::Ellipsis, glyph.role);
+        assert_eq!(TextRole::Body, original.role);
+        assert_eq!(original.fill[0].page, glyph.fill[0].page);
+        assert_eq!(original.fill[0].tex_coords, glyph.fill[0].tex_coords);
+    }
+}
+
+#[test]
+fn ellipsis_inherits_only_the_last_kept_text_inside_a_link() {
+    let output = layout(
+        "[link id=show target=a][span color=#00FF00]甲[/span][span color=#FF0000]乙[/span][span color=#0000FF]丙丁[/span][/link]",
+        &nowrap(96.0, "末"),
+    );
+    assert_eq!(3, output.glyphs.len());
+    let UnitVertices::Text(marker) = &output.glyphs[2] else {
+        panic!()
+    };
+    assert_eq!(TextRole::Ellipsis, marker.role);
+    assert_eq!([1.0, 0.0, 0.0, 1.0], marker.fill[0].color);
+    assert_eq!(2, output.interactions[0].areas.len());
+    assert_eq!(64.0, output.interactions[0].areas[1].rect.right);
+}
+
+#[test]
+fn ellipsis_rect_excludes_script_spacing_and_allows_negative_offset_overflow() {
+    let style = LayoutStyle {
+        inline_ellipsis: Some(Ellipsis::new("A").offset(-32.0)),
+        ..nowrap(64.0, "")
+    };
+    let output = layout("甲乙丙丁", &style);
+    let rect = output.ellipses[0].rect;
+    assert!(rect.left > 64.0, "{rect:?}");
+    assert!(rect.right <= 96.0);
+    let UnitVertices::Text(marker) = &output.glyphs[2] else {
+        panic!()
+    };
+    assert_eq!(rect.left.round() as u32, marker.x);
+    assert_eq!(rect.width().round() as u32, marker.width);
+}
+
+#[test]
+fn ellipsis_metadata_distinguishes_zero_width_missing_and_literal_markers() {
+    let literal = layout("……", &LayoutStyle::default());
+    assert!(!literal.truncated);
+    assert!(literal.ellipses.is_empty());
+    assert!(!literal.glyphs.is_empty());
+    assert!(
+        literal
+            .glyphs
+            .iter()
+            .all(|element| matches!(element, UnitVertices::Text(t) if t.role == TextRole::Body))
+    );
+    let empty = layout("甲乙丙", &nowrap(64.0, ""));
+    assert!(empty.truncated);
+    assert_eq!(1, empty.ellipses.len());
+    assert_eq!(EllipsisDirection::Inline, empty.ellipses[0].direction);
+    assert_eq!(64.0, empty.ellipses[0].rect.left);
+    assert_eq!(0.0, empty.ellipses[0].rect.width());
+    assert_eq!(2, empty.glyphs.len());
+    let too_wide_inline = layout("甲乙丙", &nowrap(64.0, "放不下"));
+    assert!(!too_wide_inline.truncated);
+    assert!(too_wide_inline.ellipses.is_empty());
+    for style in [
+        LayoutStyle {
+            max_lines: Some(1),
+            block_ellipsis: Some(Ellipsis::new("放不下")),
+            ..nowrap(64.0, "…")
+        },
+        LayoutStyle {
+            max_lines: Some(1),
+            ..Default::default()
+        },
+        LayoutStyle {
+            max_lines: Some(0),
+            ..Default::default()
+        },
+        LayoutStyle {
+            box_height: Some(47.0),
+            block_ellipsis: Some(Ellipsis::new("…")),
+            ..Default::default()
+        },
+        LayoutStyle {
+            box_height: Some(0.0),
+            ..Default::default()
+        },
+    ] {
+        let output = layout("甲\n乙", &style);
+        assert!(output.truncated, "{style:?}");
+        assert!(output.ellipses.is_empty());
+    }
+    let style = LayoutStyle {
+        max_lines: Some(1),
+        ..Default::default()
+    };
+    assert!(!layout("甲", &style).truncated);
+    assert!(layout("甲[br /]乙", &style).truncated);
+}
+
+#[test]
+fn ellipsis_records_are_in_document_order_with_offsets_outside_the_rect() {
+    let style = LayoutStyle {
+        max_lines: Some(3),
+        inline_ellipsis: Some(Ellipsis::new("末").offset(-16.0)),
+        block_ellipsis: Some(Ellipsis::new("完").offset(32.0)),
+        ..nowrap(96.0, "")
+    };
+    let output = layout("首[br /]甲乙丙丁\n戊己庚辛\n尾", &style);
+    assert!(output.truncated);
+    assert_eq!(2, output.ellipses.len());
+    let first = output.ellipses[0];
+    let second = output.ellipses[1];
+    assert_eq!(
+        (1, EllipsisDirection::Inline, -16.0),
+        (first.row, first.direction, first.offset)
+    );
+    assert_eq!(
+        (2, EllipsisDirection::Block, 32.0),
+        (second.row, second.direction, second.offset)
+    );
+    assert_eq!((64.0, 96.0), (first.rect.left, first.rect.right));
+    assert_eq!((32.0, 64.0), (second.rect.left, second.rect.right));
+    for item in &output.ellipses {
+        assert_eq!(item.row as f32 * 48.0, item.rect.top);
+        assert_eq!(48.0, item.rect.height());
+        let marker = output
+            .glyphs
+            .iter()
+            .find_map(|element| match element {
+                UnitVertices::Text(t) if t.role == TextRole::Ellipsis && t.row == item.row => {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(item.rect.left, marker.x as f32);
+        assert_eq!(item.rect.top, marker.y as f32);
+    }
+}
+
 #[test]
 fn col_advances_per_positioned_cluster() {
     let output = layout("甲乙", &LayoutStyle::default());
@@ -142,7 +374,7 @@ fn glyphs_are_ordered_by_display_sequence() {
     let rank = |element: &UnitVertices| match element {
         UnitVertices::Background(_) => 0,
         UnitVertices::Text(text) => match text.role {
-            TextRole::Body => 1,
+            TextRole::Body | TextRole::Ellipsis => 1,
             TextRole::Ruby | TextRole::Bopomofo => 3,
         },
         UnitVertices::Line(_) | UnitVertices::Decoration(_) => 2,

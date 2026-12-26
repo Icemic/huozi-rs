@@ -909,6 +909,51 @@ mod tests {
     }
 
     #[test]
+    fn tiqian_output_measures_the_marker_on_an_independent_empty_line() {
+        use crate::glyph_vertices::TextRole;
+        use crate::layout::Ellipsis;
+        use tiqian::core::geometry::BlockContinuation;
+
+        let font = include_bytes!("../resources/fonts/SourceHanSansSC-VF.otf");
+        let mut huozi = Huozi::new(vec![FontSource::new(font.to_vec())]).unwrap();
+        let mut input = HuoziTiqianInputAdapter::adapt(
+            &[],
+            &LayoutStyle {
+                box_width: Some(96.0),
+                block_indent: 1.0,
+                block_ellipsis: Some(Ellipsis::new("末")),
+                ..Default::default()
+            },
+            &HuoziTextStyle::default(),
+        )
+        .layout_input;
+        input.constraints = input
+            .constraints
+            .with_block_continuation(BlockContinuation::Hidden);
+        let result = huozi.layout_engine.layout(input);
+        let output = HuoziTiqianOutputAdapter::adapt(
+            &mut huozi,
+            &result,
+            None,
+            &[],
+            &ColorSpace::SRGB,
+            2,
+            96.0,
+            48.0,
+        );
+        assert_eq!(1, output.visual_lines);
+        assert_eq!(1, output.glyphs.len());
+        let marker = text_vertices(&output.glyphs[0]);
+        assert_eq!(
+            (TextRole::Ellipsis, 2, 0),
+            (marker.role, marker.row, marker.col)
+        );
+        assert_eq!((32, 96), (marker.x, marker.y));
+        assert_eq!(64.0, output.ellipses[0].rect.right);
+        assert_eq!((64.0, 48.0), (output.width, output.height));
+    }
+
+    #[test]
     fn tiqian_output_accepts_missing_source_map_and_document_offsets() {
         let font = include_bytes!("../resources/fonts/SourceHanSansSC-VF.otf");
         let mut huozi = Huozi::new(vec![FontSource::new(font.to_vec())]).unwrap();

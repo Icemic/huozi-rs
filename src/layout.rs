@@ -17,7 +17,7 @@ use crate::parser::{
     lower_elements, parse, parse_with,
 };
 
-use self::tiqian_input::{HuoziTiqianInput, HuoziTiqianInputAdapter};
+use self::tiqian_input::{HuoziTiqianInput, HuoziTiqianInputAdapter, tiqian_paints};
 use self::tiqian_output::HuoziTiqianOutputAdapter;
 
 pub use self::color_space::*;
@@ -131,7 +131,7 @@ impl Huozi {
             HuoziTiqianInputAdapter::adapt(text_spans.as_ref(), layout_style, &initial_text_style);
         let mut document = DocumentBuilder::new();
         let remaining = document.remaining_height(layout_style);
-        document.append_input(self, input, &color_space, remaining);
+        document.append_input(self, input, &initial_text_style, &color_space, remaining);
         document.finish()
     }
 
@@ -148,6 +148,7 @@ impl Huozi {
                 .max_lines
                 .is_some_and(|limit| document.rows >= limit)
             {
+                document.truncated = true;
                 break;
             }
             // 空段占一行高度：它没有行内内容，Tiqian 对空输入返回零行。
@@ -156,6 +157,7 @@ impl Huozi {
                 continue;
             }
             let Some(remaining) = document.remaining_height(layout_style) else {
+                document.truncated = true;
                 break;
             };
             let input = HuoziTiqianInputAdapter::adapt_paragraph(
@@ -166,7 +168,13 @@ impl Huozi {
                 document.rows,
                 document.next_continuity(),
             );
-            document.append_input(self, input, &color_space, Some(remaining));
+            document.append_input(
+                self,
+                input,
+                initial_text_style,
+                &color_space,
+                Some(remaining),
+            );
         }
         document.finish()
     }
@@ -179,6 +187,8 @@ struct DocumentBuilder {
     glyphs: Vec<UnitVertices>,
     glyph_segments: Vec<Option<SegmentId>>,
     interactions: Vec<Interaction>,
+    truncated: bool,
+    ellipses: Vec<EllipsisPlacement>,
     width: f32,
     /// 已输出段落的累积高度。
     height: f32,
@@ -193,6 +203,8 @@ impl DocumentBuilder {
             glyphs: Vec::new(),
             glyph_segments: Vec::new(),
             interactions: Vec::new(),
+            truncated: false,
+            ellipses: Vec::new(),
             width: 0.0,
             height: 0.0,
             rows: 0,
@@ -226,10 +238,11 @@ impl DocumentBuilder {
             (initial_text_style.font_size * layout_style.line_height) as f32,
             |line_height| line_height,
         );
-        let Some(remaining) = self.remaining_height(layout_style) else {
-            return;
-        };
-        if line_height > remaining {
+        if self
+            .remaining_height(layout_style)
+            .is_none_or(|remaining| line_height > remaining)
+        {
+            self.truncated = true;
             return;
         }
         self.height += line_height;
@@ -241,25 +254,49 @@ impl DocumentBuilder {
         &mut self,
         huozi: &mut Huozi,
         input: HuoziTiqianInput,
+        initial_text_style: &TextStyle,
         color_space: &ColorSpace,
         remaining_height: Option<f32>,
     ) {
         let Some(remaining) = remaining_height else {
+            self.truncated = !input.layout_input.content.text.is_empty();
             return;
         };
         let continuity = input.continuity;
         let result = huozi.layout_engine.layout(input.layout_input);
+        // 正文自带绘制层。仅无正文样式来源的标记需要另取段落默认绘制参数。
+        let style = &result.input.paragraph_style;
+        let default_paints = if (style.inline_ellipsis.is_some() || style.block_ellipsis.is_some())
+            && result
+                .lines
+                .iter()
+                .chain(&result.layout.empty_line)
+                .any(|line| {
+                    line.ellipsis
+                        .as_ref()
+                        .is_some_and(|marker| marker.style_source.is_none())
+                }) {
+            tiqian_paints(initial_text_style)
+        } else {
+            Vec::new()
+        };
         let output = HuoziTiqianOutputAdapter::adapt(
             huozi,
             &result,
             Some(&input.source_map),
-            &[],
+            &default_paints,
             color_space,
             self.rows,
             self.height,
             remaining,
         );
         self.continuity = self.continuity.max(continuity);
+        self.truncated |= result.layout.has_hidden_lines || !output.ellipses.is_empty();
+        if self.ellipses.is_empty() {
+            self.ellipses = output.ellipses;
+        } else {
+            self.ellipses.extend(output.ellipses);
+        }
         if output.visual_lines == 0 {
             return;
         }
@@ -276,6 +313,8 @@ impl DocumentBuilder {
             self.glyphs,
             &self.glyph_segments,
             self.interactions,
+            self.truncated,
+            self.ellipses,
             self.width,
             self.height,
         )

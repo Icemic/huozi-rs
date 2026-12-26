@@ -28,7 +28,9 @@ use crate::shape::{
 
 use super::color_space::{ColorSpace, get_color_value};
 use super::tiqian_input::HuoziSourceMap;
-use super::{Interaction, InteractionArea, RichTextLayoutOutput, SegmentGlyphSpan, Vertex};
+use super::{
+    EllipsisPlacement, Interaction, InteractionArea, RichTextLayoutOutput, SegmentGlyphSpan, Vertex,
+};
 
 /// 默认正文填充色，与 parser 的 `TextStyle` 默认值一致。
 const DEFAULT_FILL_ARGB: i32 = 0xFF1E_1E23_u32 as i32;
@@ -46,6 +48,7 @@ pub(crate) struct ParagraphOutput {
     /// 与 `glyphs` 等长，记录每个元素所属的输入 segment。
     pub(crate) glyph_segments: Vec<Option<SegmentId>>,
     pub(crate) interactions: Vec<Interaction>,
+    pub(crate) ellipses: Vec<EllipsisPlacement>,
     pub(crate) width: f32,
     /// 已输出的视觉行数。
     pub(crate) visual_lines: u32,
@@ -81,16 +84,15 @@ impl HuoziTiqianOutputAdapter {
                 &empty_source_map
             }
         };
-        let positioned_clusters = positioned_clusters(result);
-        let mut glyphs_by_cluster_range = HashMap::new();
-        for glyph in result.glyph_runs.iter().flat_map(|run| &run.glyphs) {
-            glyphs_by_cluster_range
-                .entry(glyph.cluster_range)
-                .or_insert_with(Vec::new)
-                .push(glyph);
-        }
-        let visible_line_count = result
-            .lines
+        // 独立空段的内容尺寸为零。带标记时按空行盒计宽，沿用普通段落的宽度上限。
+        let (lines, width) = match &result.layout.empty_line {
+            Some(line) if line.ellipsis.is_some() => (
+                std::slice::from_ref(line),
+                (line.indent + line.visual_width).min(result.input.constraints.max_width()),
+            ),
+            _ => (result.lines.as_slice(), result.size.width),
+        };
+        let visible_line_count = lines
             .iter()
             .take_while(|line| line.bottom <= remaining_height)
             .count();
@@ -99,9 +101,17 @@ impl HuoziTiqianOutputAdapter {
             return output;
         }
         output.visual_lines = visible_line_count as u32;
-        output.width = result.size.width.max(0.0);
-        output.height = result.lines[visible_line_count - 1].bottom.max(0.0);
+        output.width = width.max(0.0);
+        output.height = lines[visible_line_count - 1].bottom.max(0.0);
 
+        let positioned_clusters = positioned_clusters(result);
+        let mut glyphs_by_cluster_range = HashMap::new();
+        for glyph in result.glyph_runs.iter().flat_map(|run| &run.glyphs) {
+            glyphs_by_cluster_range
+                .entry(glyph.cluster_range)
+                .or_insert_with(Vec::new)
+                .push(glyph);
+        }
         let mut visible: HashMap<TextRange, VisibleCluster> = HashMap::new();
         let mut columns_by_line = vec![0_u32; visible_line_count];
         let mut text_style_cursor = 0;
@@ -141,17 +151,9 @@ impl HuoziTiqianOutputAdapter {
                 );
 
                 for glyph in glyphs {
-                    if glyph.id != 0 && glyph.bounds.is_none() {
-                        continue;
-                    }
-                    let Some(face) = glyph.render_font_face.as_ref() else {
-                        warn!(
-                            "skip glyph {} without a replay FontFaceId for cluster {:?}",
-                            glyph.id, glyph.cluster_range
-                        );
+                    let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
                         continue;
                     };
-                    let atlas_glyph = huozi.get_glyph_by_id(face, glyph.id);
                     let text = glyph_vertices_for_glyph(
                         glyph,
                         &atlas_glyph,
@@ -161,7 +163,7 @@ impl HuoziTiqianOutputAdapter {
                         col,
                         positioned.top + y_offset,
                         positioned.bottom + y_offset,
-                        style,
+                        style.font_size,
                         paints,
                         color_space,
                         TextRole::Body,
@@ -184,17 +186,9 @@ impl HuoziTiqianOutputAdapter {
             let paints =
                 text_paints_for_range(result, hyphen_range, &mut rich_text_cursor, default_paints);
             for glyph in &line.hyphen_glyphs {
-                if glyph.id != 0 && glyph.bounds.is_none() {
-                    continue;
-                }
-                let Some(face) = glyph.render_font_face.as_ref() else {
-                    warn!(
-                        "skip line-end hyphen glyph {} without a replay FontFaceId",
-                        glyph.id
-                    );
+                let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
                     continue;
                 };
-                let atlas_glyph = huozi.get_glyph_by_id(face, glyph.id);
                 let text = glyph_vertices_for_glyph(
                     glyph,
                     &atlas_glyph,
@@ -204,13 +198,62 @@ impl HuoziTiqianOutputAdapter {
                     col,
                     line.top + y_offset,
                     line.bottom + y_offset,
-                    style,
+                    style.font_size,
                     paints,
                     color_space,
                     TextRole::Body,
                 );
                 output.glyphs.push(UnitVertices::Text(text));
                 output.glyph_segments.push(hyphen_segment_id.clone());
+            }
+        }
+
+        // 标记的字形范围只索引标记本身，不能查正文簇或来源表。按行重放也覆盖纯标记行。
+        let style = &result.input.paragraph_style;
+        if style.inline_ellipsis.is_some() || style.block_ellipsis.is_some() {
+            let mut paint_cursor = 0;
+            for (index, line) in lines[..visible_line_count].iter().enumerate() {
+                let (Some(marker), Some(bounds)) = (&line.ellipsis, line.ellipsis_bounds()) else {
+                    continue;
+                };
+                let row = row_offset + index as u32;
+                let rect = shifted(bounds, y_offset);
+                output.ellipses.push(EllipsisPlacement {
+                    direction: marker.direction,
+                    row,
+                    rect,
+                    offset: marker.offset,
+                });
+                let paints = marker.style_source.map_or(default_paints, |offset| {
+                    text_paints_for_range(
+                        result,
+                        TextRange::new(offset, offset + 1),
+                        &mut paint_cursor,
+                        default_paints,
+                    )
+                });
+                for (glyph, x, y) in line.ellipsis_glyphs() {
+                    let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
+                        continue;
+                    };
+                    output
+                        .glyphs
+                        .push(UnitVertices::Text(glyph_vertices_for_glyph(
+                            glyph,
+                            &atlas_glyph,
+                            x,
+                            y + y_offset,
+                            row,
+                            columns_by_line[index],
+                            rect.top,
+                            rect.bottom,
+                            marker.font_size,
+                            paints,
+                            color_space,
+                            TextRole::Ellipsis,
+                        )));
+                    output.glyph_segments.push(None);
+                }
             }
         }
 
@@ -292,7 +335,7 @@ fn display_order_key(element: &UnitVertices) -> (u32, u32, u8) {
             text.row,
             text.col,
             match text.role {
-                TextRole::Body => 1,
+                TextRole::Body | TextRole::Ellipsis => 1,
                 TextRole::Ruby | TextRole::Bopomofo => 3,
             },
         ),
@@ -568,15 +611,9 @@ fn append_annotations(
         };
         let segment_id = source_segment_id(source_map, decision.base_range);
         let paints = annotation_paints(result, decision.base_range, RubyKind::Pinyin);
-        let style = annotation_text_style(
-            decision.font_size,
-            &decision.font_families,
-            &decision.locale,
-            decision.font_weight,
-        );
         let origin_x = decision.center_x - decision.width / 2.0;
         for glyph in &decision.glyphs {
-            let Some(atlas_glyph) = annotation_atlas_glyph(huozi, glyph) else {
+            let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
                 continue;
             };
             output
@@ -590,7 +627,7 @@ fn append_annotations(
                     position.col,
                     position.rect.top,
                     position.rect.bottom,
-                    &style,
+                    decision.font_size,
                     paints,
                     color_space,
                     TextRole::Ruby,
@@ -606,14 +643,8 @@ fn append_annotations(
         let segment_id = source_segment_id(source_map, decision.base_range);
         let paints = annotation_paints(result, decision.base_range, RubyKind::Bopomofo);
         for placement in &decision.placements {
-            let style = annotation_text_style(
-                placement.font_size,
-                &decision.font_families,
-                &decision.locale,
-                decision.font_weight,
-            );
             for glyph in &placement.glyphs {
-                let Some(atlas_glyph) = annotation_atlas_glyph(huozi, glyph) else {
+                let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
                     continue;
                 };
                 output
@@ -627,7 +658,7 @@ fn append_annotations(
                         position.col,
                         position.rect.top,
                         position.rect.bottom,
-                        &style,
+                        placement.font_size,
                         paints,
                         color_space,
                         TextRole::Bopomofo,
@@ -638,14 +669,14 @@ fn append_annotations(
     }
 }
 
-/// 查询注音 glyph 的图集项；缺少可回放字体身份时记录 warning 并跳过该 glyph。
-fn annotation_atlas_glyph(huozi: &mut Huozi, glyph: &Glyph) -> Option<AtlasGlyph> {
+/// 按提椠选定的字体实例和字形编号查询图集。无墨迹的空白只占位。
+fn replay_atlas_glyph(huozi: &mut Huozi, glyph: &Glyph) -> Option<AtlasGlyph> {
     if glyph.id != 0 && glyph.bounds.is_none() {
         return None;
     }
     let Some(face) = glyph.render_font_face.as_ref() else {
         warn!(
-            "skip annotation glyph {} without a replay FontFaceId for cluster {:?}",
+            "skip glyph {} without a replay FontFaceId for cluster {:?}",
             glyph.id, glyph.cluster_range
         );
         return None;
@@ -684,21 +715,6 @@ fn annotation_paints<'a>(
         .rich_text_annotation_layers(base_range, kind)
         .first()
         .map_or(&[], |layer| layer.paints.as_slice())
-}
-
-/// 为注音 glyph 构造只用于缩放与阈值的文字样式。
-fn annotation_text_style(
-    font_size: f32,
-    font_families: &[String],
-    locale: &str,
-    font_weight: i32,
-) -> TiqianTextStyle {
-    TiqianTextStyle::builder()
-        .font_families(font_families.to_vec())
-        .font_size(font_size)
-        .locale(locale.to_owned())
-        .font_weight(font_weight)
-        .build()
 }
 
 /// 把一段结果中的行内对象转成绘制元素。
@@ -865,6 +881,8 @@ pub(crate) fn build_layout_output(
     glyphs: Vec<UnitVertices>,
     glyph_segments: &[Option<SegmentId>],
     interactions: Vec<Interaction>,
+    truncated: bool,
+    ellipses: Vec<EllipsisPlacement>,
     width: f32,
     height: f32,
 ) -> RichTextLayoutOutput {
@@ -873,6 +891,8 @@ pub(crate) fn build_layout_output(
         glyphs,
         segment_glyph_spans,
         interactions,
+        truncated,
+        ellipses,
         width: width.max(0.0).round() as u32,
         height: height.max(0.0).round() as u32,
     }
@@ -1135,7 +1155,7 @@ fn glyph_vertices_for_glyph(
     col: u32,
     line_top: f32,
     line_bottom: f32,
-    style: &TiqianTextStyle,
+    font_size: f32,
     paints: &[RichTextPaint],
     color_space: &ColorSpace,
     role: TextRole,
@@ -1144,7 +1164,7 @@ fn glyph_vertices_for_glyph(
     let y_scale = atlas_glyph.metrics.y_scale.unwrap_or(1.0);
     let bitmap_width = atlas_glyph.metrics.width as f32 / x_scale;
     let bitmap_height = atlas_glyph.metrics.height as f32 / y_scale;
-    let scale_ratio = style.font_size / FONT_SIZE;
+    let scale_ratio = font_size / FONT_SIZE;
     let quad_left = origin_x
         - (GRID_SIZE * atlas_glyph.grid_width as f32 / 2.0 / x_scale
             - bitmap_width / 2.0
@@ -1186,7 +1206,7 @@ fn glyph_vertices_for_glyph(
         .as_ref()
         .and_then(|face| face.synthesis().embolden_em())
         .unwrap_or(0.0)
-        * style.font_size;
+        * font_size;
     let fill_threshold = buffer - synthetic_embolden * threshold_per_logical_pixel;
     let fill = quad_vertices(
         quad_left,

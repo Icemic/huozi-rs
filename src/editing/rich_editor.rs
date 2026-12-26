@@ -2007,7 +2007,15 @@ impl<'a> RichEditorLayout<'a> {
             glyph_segments.extend(output.glyph_segments);
             interactions.extend(output.interactions);
         }
-        build_layout_output(glyphs, &glyph_segments, interactions, width, y)
+        build_layout_output(
+            glyphs,
+            &glyph_segments,
+            interactions,
+            false,
+            Vec::new(),
+            width,
+            y,
+        )
     }
 }
 
