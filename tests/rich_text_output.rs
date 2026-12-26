@@ -682,24 +682,259 @@ fn consecutive_breaks_produce_a_blank_row() {
 }
 
 #[test]
-fn output_stops_at_the_first_line_that_does_not_fit() {
-    // 默认字号 32、行高倍率 1.5，因此一行高 48。
-    let too_short = LayoutStyle {
-        box_height: Some(40.0),
-        ..LayoutStyle::default()
-    };
-    let empty = layout("甲[br /]乙", &too_short);
-    assert!(empty.glyphs.is_empty());
-    assert_eq!(empty.height, 0);
+fn document_never_skips_a_tall_middle_paragraph() {
+    for middle in ["[link id=tall target=b]乙[/link]", ""] {
+        let text = format!(
+            "甲[br lineHeight=80 /]{middle}[br lineHeight=48 /][link id=late target=c]丙[/link]"
+        );
+        let style = LayoutStyle {
+            box_height: Some(96.0),
+            ..Default::default()
+        };
+        let partial = layout(&text, &style);
+        assert!(partial.truncated);
+        assert_eq!(128, partial.height);
+        assert_eq!(usize::from(!middle.is_empty()), partial.interactions.len());
+        assert!(partial.interactions.iter().all(|link| link.id == "tall"));
+        let stopped = layout(
+            &text,
+            &LayoutStyle {
+                block_ellipsis: Some(Ellipsis::new("末")),
+                ..style
+            },
+        );
+        assert_eq!(48, stopped.height);
+        assert!(stopped.interactions.is_empty());
+        assert_eq!(vec![(0, 0), (0, 1)], text_positions(&stopped));
+        assert_eq!(0, stopped.ellipses[0].row);
+    }
+}
 
-    // 放得下第一行、放不下第二行时只输出第一段。
-    let one_line = LayoutStyle {
-        box_height: Some(60.0),
-        ..LayoutStyle::default()
+#[test]
+fn partial_line_keeps_its_geometry_only_without_block_ellipsis() {
+    for text in ["甲\n乙\n丙", "甲[br /]乙[br /]丙"] {
+        let full = layout(text, &LayoutStyle::default());
+        for (height, count) in [(0, 0), (1, 1), (48, 1), (49, 2), (120, 3), (144, 3)] {
+            let style = LayoutStyle {
+                box_height: Some(height as f64),
+                ..Default::default()
+            };
+            let partial = layout(text, &style);
+            assert_eq!(count, partial.glyphs.len(), "{text}, {height}");
+            assert_eq!(count as u32 * 48, partial.height);
+            assert_eq!(height < 144, partial.truncated);
+            for (actual, original) in partial.glyphs.iter().zip(&full.glyphs) {
+                let (UnitVertices::Text(a), UnitVertices::Text(b)) = (actual, original) else {
+                    panic!()
+                };
+                assert_eq!(a.fill[0].position, b.fill[0].position);
+                assert_eq!((a.y, a.height), (b.y, b.height));
+            }
+            let block = layout(
+                text,
+                &LayoutStyle {
+                    block_ellipsis: Some(Ellipsis::new("末")),
+                    ..style
+                },
+            );
+            assert_eq!(height / 48 * 48, block.height);
+            assert_eq!(height < 144, block.truncated);
+            assert_eq!(
+                usize::from((48..144).contains(&height)),
+                block.ellipses.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn document_limits_match_hard_breaks_including_link_geometry() {
+    for (max_lines, box_height) in [(Some(2), None), (None, Some(96.0)), (Some(3), Some(120.0))] {
+        let style = LayoutStyle {
+            box_width: Some(128.0),
+            max_lines,
+            box_height,
+            block_ellipsis: Some(Ellipsis::new("末")),
+            ..Default::default()
+        };
+        let single = layout("甲\n[link id=b target=b]乙[/link]\n丙", &style);
+        let multi = layout("甲[br /][link id=b target=b]乙[/link][br /]丙", &style);
+        assert!(multi.truncated);
+        assert_eq!(96, multi.height);
+        assert_eq!(vec![(0, 0), (1, 0), (1, 1)], text_positions(&multi));
+        assert_eq!(single.ellipses, multi.ellipses);
+        assert_eq!(single.interactions, multi.interactions);
+        let exact = layout("甲[br /]乙", &style);
+        assert!(!exact.truncated);
+        assert!(exact.ellipses.is_empty());
+    }
+}
+
+#[test]
+fn document_commits_previous_before_truncating_inside_the_next_paragraph() {
+    let sample = "甲\n乙[br blockEllipsis=更多 /][link id=visible target=v]丙[/link]\n丁[br lineHeight=24 /][size=16]戊[/size]";
+    for (max_lines, box_height) in [(Some(3), 240.0), (None, 168.0)] {
+        let output = layout(
+            sample,
+            &LayoutStyle {
+                box_width: Some(128.0),
+                box_height: Some(box_height),
+                max_lines,
+                block_ellipsis: Some(Ellipsis::new("末")),
+                ..Default::default()
+            },
+        );
+        assert!(output.truncated);
+        assert_eq!(144, output.height);
+        assert_eq!(
+            vec![(0, 0), (1, 0), (2, 0), (2, 1), (2, 1)],
+            text_positions(&output)
+        );
+        assert_eq!(1, output.ellipses.len());
+        assert_eq!(2, output.ellipses[0].row);
+        assert_eq!(64.0, output.ellipses[0].rect.width());
+        assert_eq!(1, output.interactions.len());
+        assert_eq!(96.0, output.interactions[0].areas[0].rect.top);
+    }
+}
+
+#[test]
+fn document_uses_actual_next_line_height_and_previous_marker() {
+    let style = LayoutStyle {
+        box_width: Some(160.0),
+        box_height: Some(120.0),
+        block_ellipsis: Some(Ellipsis::new("末")),
+        ..Default::default()
     };
-    let output = layout("甲[br /]乙", &one_line);
-    assert_eq!(text_positions(&output), vec![(0, 0)]);
-    assert!(output.height <= 60);
+    let prefix = "甲[br blockEllipsis=更多 blockEllipsisOffset=16 /]乙";
+    let exact = layout(
+        &format!("{prefix}[br lineHeight=24 /][size=16]丙[/size]"),
+        &style,
+    );
+    assert_eq!(120, exact.height);
+    assert_eq!(vec![(0, 0), (1, 0), (2, 0)], text_positions(&exact));
+    assert!(!exact.truncated);
+    assert!(exact.ellipses.is_empty());
+    for suffix in [
+        "[br lineHeight=25 blockEllipsis=新 /][size=16]丙[/size]",
+        "[br lineHeight=25 clearBlockEllipsis=true /][size=16]丙[/size]",
+        "[br lineHeight=24 /][object id=large width=40 ascent=60 descent=16 alt=图 /]",
+        "[br lineHeight=25 /]",
+    ] {
+        let hidden = layout(&format!("{prefix}{suffix}"), &style);
+        assert!(hidden.truncated, "{suffix}");
+        assert_eq!(96, hidden.height);
+        assert_eq!(
+            vec![(0, 0), (1, 0), (1, 1), (1, 1)],
+            text_positions(&hidden)
+        );
+        assert!(hidden.interactions.is_empty());
+        assert_eq!(1, hidden.ellipses.len());
+        let marker = hidden.ellipses[0];
+        assert_eq!(
+            (1, 16.0, 64.0, 48.0),
+            (
+                marker.row,
+                marker.offset,
+                marker.rect.width(),
+                marker.rect.top
+            )
+        );
+    }
+    let disabled = layout(
+        "甲[br clearBlockEllipsis=true /]乙[br blockEllipsis=新 /]丙",
+        &style,
+    );
+    assert!(disabled.ellipses.is_empty());
+    assert_eq!(96, disabled.height);
+    assert!(disabled.truncated);
+}
+
+#[test]
+fn document_retry_replaces_inline_from_original_input_and_commits_sources_once() {
+    let mut huozi = engine();
+    let segments = vec![
+        Segment {
+            id: Some(SegmentId::Lite(1)),
+            content: "[background]首[/background][br /]".into(),
+        },
+        Segment {
+            id: Some(SegmentId::Lite(2)),
+            content: "[link id=l target=t]甲乙丙丁[/link][br /]尾".into(),
+        },
+    ];
+    let mut render = |height, block: &str| {
+        huozi
+            .layout_parse(
+                &segments,
+                &LayoutStyle {
+                    box_height: Some(height),
+                    block_ellipsis: Some(Ellipsis::new(block)),
+                    ..nowrap(96.0, "更多")
+                },
+                &TextStyle::default(),
+                ColorSpace::SRGB,
+                None,
+            )
+            .unwrap()
+    };
+    let full = render(144.0, "末");
+    assert_eq!(EllipsisDirection::Inline, full.ellipses[0].direction);
+    assert_eq!(1, full.interactions[0].areas.len());
+    assert_eq!(144, full.height);
+    let retry = render(120.0, "末");
+    let direct = render(96.0, "末");
+    assert_eq!(direct.ellipses, retry.ellipses);
+    assert_eq!(direct.interactions, retry.interactions);
+    assert_eq!(
+        format!("{:?}", direct.glyphs),
+        format!("{:?}", retry.glyphs)
+    );
+    assert_eq!(1, retry.ellipses.len());
+    assert_eq!(EllipsisDirection::Block, retry.ellipses[0].direction);
+    assert_eq!(2, retry.interactions[0].areas.len());
+    assert_eq!(2, retry.segment_glyph_spans.len());
+    assert_eq!(0..2, retry.segment_glyph_spans[0].glyph_range);
+    assert_eq!(2..4, retry.segment_glyph_spans[1].glyph_range);
+    assert_eq!(SegmentId::Lite(2), retry.segment_glyph_spans[1].segment_id);
+    let missing = render(120.0, "标记太长");
+    assert!(missing.truncated);
+    assert!(missing.ellipses.is_empty());
+    assert_eq!(4, missing.interactions[0].areas.len());
+    assert_eq!(96, missing.height);
+}
+
+#[test]
+fn document_empty_target_uses_its_own_alignment_and_counts_once() {
+    for (max_lines, box_height) in [(Some(2), None), (None, Some(96.0)), (None, Some(120.0))] {
+        let style = LayoutStyle {
+            box_width: Some(160.0),
+            max_lines,
+            box_height,
+            block_ellipsis: Some(Ellipsis::new("末")),
+            ..Default::default()
+        };
+        let blank = layout("甲[br blockIndent=1 align=center /][br /]乙", &style);
+        assert_eq!(96, blank.height);
+        assert_eq!(vec![(0, 0), (1, 0)], text_positions(&blank));
+        assert_eq!(1, blank.ellipses.len());
+        assert_eq!(
+            (1, 80.0, 48.0),
+            (
+                blank.ellipses[0].row,
+                blank.ellipses[0].rect.left,
+                blank.ellipses[0].rect.top
+            )
+        );
+        let hard = layout("甲\n[br /]乙", &style);
+        let separate = layout("甲[br /][br /]乙", &style);
+        assert_eq!(hard.ellipses, separate.ellipses);
+        assert_eq!(32.0, separate.ellipses[0].rect.width());
+        let terminal = layout("甲[br /]", &style);
+        assert!(!terminal.truncated);
+        assert!(terminal.ellipses.is_empty());
+        assert_eq!(96, terminal.height);
+    }
 }
 
 #[test]

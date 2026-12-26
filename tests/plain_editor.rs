@@ -427,7 +427,7 @@ fn plain_editor_render_matches_layout_plain() {
             let view = editor.layout(&mut huozi);
             view.render(&mut huozi, ColorSpace::SRGB)
         };
-        let expected = huozi
+        let mut expected = huozi
             .layout_plain(
                 &vec![Segment::dummy(text)],
                 &layout_style,
@@ -435,15 +435,16 @@ fn plain_editor_render_matches_layout_plain() {
                 ColorSpace::SRGB,
             )
             .unwrap();
-        assert_outputs_equal(&expected, &rendered, &format!("case {index}"));
         if layout_style.box_height.is_some() {
-            assert!(rendered.height <= 60);
-            assert!(
-                rendered
-                    .glyphs
-                    .iter()
-                    .all(|glyph| matches!(glyph, UnitVertices::Text(_)))
-            );
+            // 静态布局保留第二行。编辑器保留段宽，但只绘制完整的第一行。
+            assert_eq!(67, expected.height);
+            assert!(expected.truncated);
+            assert!(!rendered.truncated);
+            expected.height = 34;
+            expected
+                .glyphs
+                .retain(|unit| matches!(unit, UnitVertices::Text(text) if text.row == 0));
         }
+        assert_outputs_equal(&expected, &rendered, &format!("case {index}"));
     }
 }

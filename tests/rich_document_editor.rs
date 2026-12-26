@@ -410,8 +410,24 @@ fn render_matches_layout_parse_and_applies_box_height_clipping() {
             None,
         )
         .unwrap();
-    assert_outputs_equal(&expected, &rendered, "clipped document");
-    assert!(rendered.height <= 60);
+    // 静态结果保留相交行，编辑器的视口仍只显示完整行。
+    assert!(expected.truncated);
+    assert_eq!(96, expected.height);
+    assert_eq!(48, rendered.height);
+    assert!(!rendered.truncated);
+    let first_line = huozi
+        .layout_parse(
+            &vec![Segment::dummy(sample)],
+            &LayoutStyle {
+                max_lines: Some(1),
+                ..clipped_style
+            },
+            &initial_style,
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert_outputs_equal(&first_line, &rendered, "clipped document");
 
     let doc_len = editor
         .document()

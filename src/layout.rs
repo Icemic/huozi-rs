@@ -9,15 +9,17 @@ mod vertex;
 use std::collections::HashMap;
 
 use anyhow::Result;
+use tiqian::core::geometry::BlockContinuation;
+use tiqian::core::layout_model::LayoutResult;
 
 use crate::Huozi;
 use crate::glyph_vertices::UnitVertices;
 use crate::parser::{
-    ParsedParagraph, ParsedText, Segment, SegmentId, SourceRange, TextRun, TextSpan, TextStyle,
-    lower_elements, parse, parse_with,
+    ParsedText, Segment, SegmentId, SourceRange, TextRun, TextSpan, TextStyle, lower_elements,
+    parse, parse_with,
 };
 
-use self::tiqian_input::{HuoziTiqianInput, HuoziTiqianInputAdapter, tiqian_paints};
+use self::tiqian_input::{HuoziSourceMap, HuoziTiqianInputAdapter, tiqian_paints};
 use self::tiqian_output::HuoziTiqianOutputAdapter;
 
 pub use self::color_space::*;
@@ -129,12 +131,26 @@ impl Huozi {
             .unwrap_or_default();
         let input =
             HuoziTiqianInputAdapter::adapt(text_spans.as_ref(), layout_style, &initial_text_style);
-        let mut document = DocumentBuilder::new();
-        let remaining = document.remaining_height(layout_style);
-        document.append_input(self, input, &initial_text_style, &color_space, remaining);
+        let mut document = DocumentBuilder::default();
+        if input.layout_input.content.text.is_empty() {
+            return document.finish();
+        }
+        if input.layout_input.constraints.max_height() == 0.0 || layout_style.max_lines == Some(0) {
+            document.truncated = true;
+        } else {
+            let result = self.layout_engine.layout(input.layout_input);
+            document.append(
+                self,
+                &result,
+                &input.source_map,
+                &initial_text_style,
+                &color_space,
+            );
+        }
         document.finish()
     }
 
+    /// 按原始行盒连续取行。只有下一段首行能否放下会改变本段标记时，才延迟提交。
     fn layout_parsed_text(
         &mut self,
         layout_style: &LayoutStyle,
@@ -142,39 +158,103 @@ impl Huozi {
         initial_text_style: &TextStyle,
         color_space: ColorSpace,
     ) -> RichTextLayoutOutput {
-        let mut document = DocumentBuilder::new();
-        for paragraph in &text.paragraphs {
-            if layout_style
-                .max_lines
-                .is_some_and(|limit| document.rows >= limit)
-            {
-                document.truncated = true;
-                break;
-            }
-            // 空段占一行高度：它没有行内内容，Tiqian 对空输入返回零行。
-            if paragraph.nodes.is_empty() {
-                document.push_empty_paragraph(layout_style, initial_text_style, paragraph);
-                continue;
-            }
-            let Some(remaining) = document.remaining_height(layout_style) else {
-                document.truncated = true;
-                break;
-            };
-            let input = HuoziTiqianInputAdapter::adapt_paragraph(
+        let mut document = DocumentBuilder::default();
+        let max_height = layout_style.box_height.unwrap_or(f64::INFINITY) as f32;
+        let max_rows = layout_style.max_lines.unwrap_or(u32::MAX);
+        if max_rows == 0 || max_height <= 0.0 {
+            document.truncated = !text.paragraphs.is_empty();
+            return document.finish();
+        }
+        // 输入额度包含暂存段，文档坐标只在提交最终结果时推进。
+        let mut rows = 0;
+        let mut remaining = max_height;
+        let mut continuity = 0;
+        let mut pending: Option<(LayoutResult, HuoziSourceMap)> = None;
+        for (index, paragraph) in text.paragraphs.iter().enumerate() {
+            let following = index + 1 < text.paragraphs.len();
+            let mut input = HuoziTiqianInputAdapter::adapt_paragraph(
                 paragraph,
                 layout_style,
                 initial_text_style,
                 remaining,
-                document.rows,
-                document.next_continuity(),
+                rows,
+                continuity,
             );
-            document.append_input(
+            continuity = input.continuity;
+            if following {
+                input.layout_input.constraints = input
+                    .layout_input
+                    .constraints
+                    .with_block_continuation(BlockContinuation::Following);
+            }
+            let result = self.layout_engine.layout(input.layout_input);
+            let empty = result.layout.empty_line.as_ref();
+            let first_fits = result
+                .lines
+                .first()
+                .or(empty)
+                .is_some_and(|line| line.bottom <= remaining);
+            if let Some((previous, source_map)) = pending.take() {
+                if !first_fits {
+                    // 先释放探测段，再从前段原输入重排，不能沿用行内截短后的正文。
+                    drop(result);
+                    drop(input.source_map);
+                    let mut original = { previous }.input;
+                    original.constraints = original
+                        .constraints
+                        .with_block_continuation(BlockContinuation::Hidden);
+                    let final_result = self.layout_engine.layout(original);
+                    document.append(
+                        self,
+                        &final_result,
+                        &source_map,
+                        initial_text_style,
+                        &color_space,
+                    );
+                    document.truncated = true;
+                    break;
+                }
+                document.append(
+                    self,
+                    &previous,
+                    &source_map,
+                    initial_text_style,
+                    &color_space,
+                );
+            }
+
+            let block = result.input.paragraph_style.block_ellipsis.is_some();
+            if !first_fits && block {
+                document.truncated = true;
+                break;
+            }
+            // 行内截短不影响后段。空输入没有内容行，由文档把空行盒计作一行。
+            let mut stop = result.layout.has_hidden_lines || !first_fits;
+            if following && !stop {
+                let (count, bottom) = match empty {
+                    Some(line) => (1, line.bottom),
+                    None => (result.lines.len() as u32, result.size.height),
+                };
+                rows += count;
+                let next_height = max_height - (document.height + bottom);
+                stop = rows >= max_rows || bottom >= remaining || next_height <= 0.0;
+                remaining = next_height;
+                if !stop && block && remaining.is_finite() {
+                    pending = Some((result, input.source_map));
+                    continue;
+                }
+            }
+            document.append(
                 self,
-                input,
+                &result,
+                &input.source_map,
                 initial_text_style,
                 &color_space,
-                Some(remaining),
             );
+            if stop {
+                document.truncated = true;
+                break;
+            }
         }
         document.finish()
     }
@@ -183,6 +263,7 @@ impl Huozi {
 /// 把多段 Tiqian 结果组合成一个文档级公开结果。
 ///
 /// 每段独立走 Tiqian；段落自身的坐标加上前面段落的累积高度与视觉行数后进入文档坐标。
+#[derive(Default)]
 struct DocumentBuilder {
     glyphs: Vec<UnitVertices>,
     glyph_segments: Vec<Option<SegmentId>>,
@@ -194,76 +275,25 @@ struct DocumentBuilder {
     height: f32,
     /// 已输出段落的累积视觉行数。
     rows: u32,
-    continuity: u32,
 }
 
 impl DocumentBuilder {
-    fn new() -> Self {
-        Self {
-            glyphs: Vec::new(),
-            glyph_segments: Vec::new(),
-            interactions: Vec::new(),
-            truncated: false,
-            ellipses: Vec::new(),
-            width: 0.0,
-            height: 0.0,
-            rows: 0,
-            continuity: 0,
-        }
-    }
-
-    fn next_continuity(&self) -> u32 {
-        self.continuity
-    }
-
-    /// 返回该段可用的剩余高度。
-    fn remaining_height(&self, layout_style: &LayoutStyle) -> Option<f32> {
-        match layout_style.box_height {
-            Some(box_height) => {
-                let remaining = box_height as f32 - self.height;
-                (remaining > 0.0).then_some(remaining)
-            }
-            None => Some(f32::INFINITY),
-        }
-    }
-
-    /// 追加一个空段：只占一行高度并推进视觉行号。
-    fn push_empty_paragraph(
-        &mut self,
-        layout_style: &LayoutStyle,
-        initial_text_style: &TextStyle,
-        paragraph: &ParsedParagraph,
-    ) {
-        let line_height = paragraph.paragraph_style.line_height.map_or(
-            (initial_text_style.font_size * layout_style.line_height) as f32,
-            |line_height| line_height,
-        );
-        if self
-            .remaining_height(layout_style)
-            .is_none_or(|remaining| line_height > remaining)
-        {
-            self.truncated = true;
-            return;
-        }
-        self.height += line_height;
-        self.rows += 1;
-    }
-
-    /// 布局一个已适配的段落并追加其结果。
-    fn append_input(
+    /// 只提交最终段落，静态行盒已经由提椠按高度和行数筛选。
+    fn append(
         &mut self,
         huozi: &mut Huozi,
-        input: HuoziTiqianInput,
+        result: &LayoutResult,
+        source_map: &HuoziSourceMap,
         initial_text_style: &TextStyle,
         color_space: &ColorSpace,
-        remaining_height: Option<f32>,
     ) {
-        let Some(remaining) = remaining_height else {
-            self.truncated = !input.layout_input.content.text.is_empty();
+        if let Some(line) = &result.layout.empty_line
+            && line.ellipsis.is_none()
+        {
+            self.height += line.bottom;
+            self.rows += 1;
             return;
-        };
-        let continuity = input.continuity;
-        let result = huozi.layout_engine.layout(input.layout_input);
+        }
         // 正文自带绘制层。仅无正文样式来源的标记需要另取段落默认绘制参数。
         let style = &result.input.paragraph_style;
         let default_paints = if (style.inline_ellipsis.is_some() || style.block_ellipsis.is_some())
@@ -282,15 +312,14 @@ impl DocumentBuilder {
         };
         let output = HuoziTiqianOutputAdapter::adapt(
             huozi,
-            &result,
-            Some(&input.source_map),
+            result,
+            Some(source_map),
             &default_paints,
             color_space,
             self.rows,
             self.height,
-            remaining,
+            f32::INFINITY,
         );
-        self.continuity = self.continuity.max(continuity);
         self.truncated |= result.layout.has_hidden_lines || !output.ellipses.is_empty();
         if self.ellipses.is_empty() {
             self.ellipses = output.ellipses;

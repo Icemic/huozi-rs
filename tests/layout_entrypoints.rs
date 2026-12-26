@@ -20,6 +20,22 @@ fn text(element: &UnitVertices) -> &TextVertices {
 }
 
 #[test]
+fn plain_empty_input_is_not_a_document_blank_row() {
+    let mut huozi = engine();
+    let empty = huozi
+        .layout_plain(
+            &vec![Segment::dummy("")],
+            &LayoutStyle::default(),
+            &TextStyle::default(),
+            ColorSpace::SRGB,
+        )
+        .unwrap();
+    assert_eq!(0, empty.height);
+    assert!(!empty.truncated);
+    assert!(empty.glyphs.is_empty());
+}
+
+#[test]
 fn static_entrypoints_apply_line_limit_and_empty_markers() {
     let mut huozi = engine();
     let style = TextStyle::default();
@@ -63,6 +79,19 @@ fn static_entrypoints_apply_line_limit_and_empty_markers() {
         )
         .unwrap();
     assert_eq!(1, output.glyphs.len());
+    assert_eq!(1, output.ellipses.len());
+    assert_eq!(0.0, output.ellipses[0].rect.width());
+    let custom = huozi
+        .layout_parse_with::<'<', '>'>(
+            &vec![Segment::dummy("甲<br />乙<br />丙")],
+            &layout,
+            &style,
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert_eq!(output.ellipses, custom.ellipses);
+    assert!(custom.truncated);
 }
 
 #[test]

@@ -61,7 +61,7 @@ pub(crate) struct HuoziTiqianOutputAdapter;
 impl HuoziTiqianOutputAdapter {
     /// 把一段 Tiqian 布局结果转成绘制元素，并按 `row_offset`、`y_offset` 平移到文档坐标。
     ///
-    /// 可见行只保留完整落入 `remaining_height` 的连续行；调用方应传入剩余的文档高度。
+    /// 静态布局传入无穷大，保留提椠输出的半行。编辑器传入视口余高，只重放完整行。
     /// `source_map` 缺失时不输出来源 segment 映射，其余绘制与交互输出保持不变。
     /// `default_paints` 在没有富文本 Text paint 层时作为正文文字绘制参数。
     pub(crate) fn adapt(
@@ -92,10 +92,11 @@ impl HuoziTiqianOutputAdapter {
             ),
             _ => (result.lines.as_slice(), result.size.width),
         };
-        let visible_line_count = lines
-            .iter()
-            .take_while(|line| line.bottom <= remaining_height)
-            .count();
+        let visible_line_count = if remaining_height.is_infinite() {
+            lines.len()
+        } else {
+            lines.partition_point(|line| line.bottom <= remaining_height)
+        };
         let mut output = ParagraphOutput::default();
         if visible_line_count == 0 {
             return output;
