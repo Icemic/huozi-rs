@@ -159,21 +159,27 @@ impl Huozi {
         &mut self.layout_engine
     }
 
-    pub fn get_glyph_by_id(&mut self, face: &FontFaceId, glyph_id: u32) -> Glyph {
+    /// 查询或生成图集字形。若需跨查询保留数据，请先复制所需字段或克隆字形。
+    pub fn get_glyph_by_id(&mut self, face: &FontFaceId, glyph_id: u32) -> &Glyph {
         let key = AtlasKey::ShapedGlyph {
             face: face.clone(),
             glyph_id,
         };
-        if let Some(glyph) = self.cache.get(&key) {
-            return glyph.clone();
+        if !self.cache.promote(&key) {
+            self.cache_missing_glyph(face, glyph_id, key);
         }
+        // 命中、插入和同字体回退均将实际图块置于队首，无需再次按键查询。
+        self.cache.peek_mru().expect("图集刚提升或插入了字形").1
+    }
+
+    fn cache_missing_glyph(&mut self, face: &FontFaceId, glyph_id: u32, key: AtlasKey) {
         if let Some(actual_glyph_id) = self.fallback_glyph_ids.get(&key).copied() {
             let fallback_key = AtlasKey::ShapedGlyph {
                 face: face.clone(),
                 glyph_id: actual_glyph_id,
             };
-            if let Some(glyph) = self.cache.get(&fallback_key) {
-                return glyph.clone();
+            if self.cache.promote(&fallback_key) {
+                return;
             }
             self.fallback_glyph_ids.pop(&key);
         }
@@ -246,16 +252,14 @@ impl Huozi {
             v_min: slot.grid_y as f32 / texture_size,
             v_max: (slot.grid_y as f32 + grid_size * slot.grid_height as f32) / texture_size,
         };
-        if let Some((_, expired_glyph)) = self.cache.push(key, glyph.clone()) {
+        if let Some((_, expired_glyph)) = self.cache.push(key, glyph) {
             self.release_grid_rect(&expired_glyph);
         }
-        glyph
     }
 
-    fn cache_fallback_glyph(&mut self, face: &FontFaceId, requested_key: AtlasKey) -> Glyph {
-        let glyph = self.get_glyph_by_id(face, 0);
+    fn cache_fallback_glyph(&mut self, face: &FontFaceId, requested_key: AtlasKey) {
+        self.get_glyph_by_id(face, 0);
         self.fallback_glyph_ids.put(requested_key, 0);
-        glyph
     }
 
     /// 把一个单通道位图写入图集，返回它占用的位置。
@@ -445,21 +449,18 @@ mod tests {
         let first_face = huozi.font_manager.faces()[0].id.clone();
         let second_face = huozi.font_manager.faces()[1].id.clone();
 
-        let first = huozi.get_glyph_by_id(&first_face, 0);
-        let second = huozi.get_glyph_by_id(&second_face, 0);
-
         assert_ne!(first_face, second_face);
-        assert_eq!(first.font_face.as_ref(), Some(&first_face));
-        assert_eq!(second.font_face.as_ref(), Some(&second_face));
-        assert_eq!(first.glyph_id, 0);
-        assert_eq!(second.glyph_id, 0);
+        for face in [&first_face, &second_face] {
+            let glyph = huozi.get_glyph_by_id(face, 0);
+            assert_eq!(glyph.font_face.as_ref(), Some(face));
+            assert_eq!(glyph.glyph_id, 0);
+        }
 
         let image_version = huozi.image_version();
-        let cached_first = huozi.get_glyph_by_id(&first_face, 0);
-        let cached_second = huozi.get_glyph_by_id(&second_face, 0);
-
-        assert_eq!(cached_first.font_face.as_ref(), Some(&first_face));
-        assert_eq!(cached_second.font_face.as_ref(), Some(&second_face));
+        for face in [&first_face, &second_face] {
+            let cached = huozi.get_glyph_by_id(face, 0);
+            assert_eq!(cached.font_face.as_ref(), Some(face));
+        }
         assert_eq!(huozi.image_version(), image_version);
     }
 
@@ -497,6 +498,8 @@ mod tests {
             FontRole::CjkText,
         );
         let shaped = huozi.font_manager.shape(&request);
+        let body_id = shaped.shaping.glyph_runs[0].glyphs[0].id;
+        huozi.cache.resize(NonZeroUsize::MIN);
         let glyph = huozi.get_glyph_by_id(&shaped.face, u32::MAX);
 
         assert_eq!(glyph.font_face.as_ref(), Some(&shaped.face));
@@ -507,6 +510,15 @@ mod tests {
         assert_eq!(cached.glyph_id, 0);
         assert_eq!(huozi.image_version(), image_version);
         assert_eq!(huozi.fallback_glyph_ids.len(), 1);
+
+        // 正文字形挤掉缺字图块后，仍在缓存的回退映射不能指向刚写入的正文。
+        let body = huozi.get_glyph_by_id(&shaped.face, body_id);
+        assert_ne!(body.glyph_id, 0);
+        let version = huozi.image_version();
+        let restored = huozi.get_glyph_by_id(&shaped.face, u32::MAX);
+        assert_eq!(restored.font_face.as_ref(), Some(&shaped.face));
+        assert_eq!(restored.glyph_id, 0);
+        assert!(huozi.image_version() > version);
     }
 
     #[test]

@@ -1117,6 +1117,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "skrifa",
+ "smallvec",
  "tiqian",
  "ttf-parser",
  "wasm-bindgen",

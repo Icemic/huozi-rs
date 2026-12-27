@@ -1,13 +1,14 @@
 use csscolorparser::Color;
 use log::warn;
+use smallvec::SmallVec;
 use std::collections::HashMap;
 use tiqian::core::geometry::{Rect, ScalarOffset, TextRange};
 use tiqian::core::layout_model::{Glyph, LayoutResult};
 use tiqian::core::layout_queries::{
-    RichTextCornerRadii, RichTextLayerClusterSegment, positioned_clusters,
+    PositionedCluster, RichTextCornerRadii, RichTextLayerClusterSegment, positioned_clusters,
 };
 use tiqian::core::text_model::{
-    DecorationKind, RichTextLayerKind, RichTextPaint, RichTextSemantic, RubyKind,
+    DecorationKind, RichTextLayer, RichTextLayerKind, RichTextPaint, RichTextSemantic, RubyKind,
     TextStyle as TiqianTextStyle,
 };
 
@@ -106,41 +107,90 @@ impl HuoziTiqianOutputAdapter {
         output.height = lines[visible_line_count - 1].bottom.max(0.0);
 
         let positioned_clusters = positioned_clusters(result);
-        let mut glyphs_by_cluster_range = HashMap::new();
-        for glyph in result.glyph_runs.iter().flat_map(|run| &run.glyphs) {
-            glyphs_by_cluster_range
-                .entry(glyph.cluster_range)
-                .or_insert_with(Vec::new)
-                .push(glyph);
+        let clusters = if visible_line_count == lines.len() {
+            positioned_clusters.as_slice()
+        } else {
+            let end =
+                positioned_clusters.partition_point(|c| c.line_index < visible_line_count as i32);
+            &positioned_clusters[..end]
+        };
+        // 先登记可见簇，避免为隐藏正文分配逐簇数组。多字形簇保持各 run 的重放顺序。
+        let mut glyphs_by_cluster_range = HashMap::with_capacity(clusters.len());
+        for cluster in clusters {
+            glyphs_by_cluster_range.insert(cluster.range, SmallVec::<[&Glyph; 4]>::new());
         }
-        let mut visible: HashMap<TextRange, VisibleCluster> = HashMap::new();
-        let mut columns_by_line = vec![0_u32; visible_line_count];
+        let mut capacity = 0;
+        for glyph in result.glyph_runs.iter().flat_map(|run| &run.glyphs) {
+            if let Some(glyphs) = glyphs_by_cluster_range.get_mut(&glyph.cluster_range) {
+                glyphs.push(glyph);
+                capacity += usize::from(glyph.id == 0 || glyph.bounds.is_some());
+            }
+        }
+        for line in &lines[..visible_line_count] {
+            capacity += line.hyphen_glyphs.len();
+            if let Some(ellipsis) = &line.ellipsis {
+                capacity += ellipsis
+                    .marker
+                    .glyph_runs
+                    .iter()
+                    .map(|run| run.glyphs.len())
+                    .sum::<usize>();
+            }
+        }
+        // 普通正文也有绘制层，只有背景和线条需要逐簇片段。查询必须使用完整定位结果。
+        let is_shape = |layer: &RichTextLayer| {
+            matches!(
+                layer.kind,
+                RichTextLayerKind::Background { .. }
+                    | RichTextLayerKind::Underline { .. }
+                    | RichTextLayerKind::LineThrough { .. }
+            )
+        };
+        let fragments = if result
+            .input
+            .rich_text
+            .iter()
+            .flat_map(|span| &span.layers)
+            .any(is_shape)
+        {
+            result.rich_text_layer_cluster_segments_from_clusters(&positioned_clusters)
+        } else {
+            Vec::new()
+        };
+        capacity += fragments
+            .iter()
+            .filter(|fragment| {
+                fragment.line_index < visible_line_count as i32
+                    && fragment.span.layers.first().is_some_and(is_shape)
+            })
+            .count();
+        output.glyphs.reserve_exact(capacity);
+        output.glyph_segments.reserve_exact(capacity);
+
+        let needs_positions = !fragments.is_empty()
+            || !result.layout.decorations.emphasis_dots.is_empty()
+            || !result.layout.decorations.segments.is_empty()
+            || !result.layout.annotations.ruby.is_empty()
+            || !result.layout.annotations.bopomofo.is_empty()
+            || !result.layout.inline_objects.is_empty();
+        let mut visible = HashMap::with_capacity(if needs_positions { clusters.len() } else { 0 });
         let mut text_style_cursor = 0;
         let mut rich_text_cursor = 0;
-        let mut interaction_clusters = Vec::new();
-
-        for (positioned_index, positioned) in positioned_clusters.iter().enumerate() {
+        for (positioned_index, positioned) in clusters.iter().enumerate() {
             let line_index = positioned.line_index as usize;
-            if line_index >= visible_line_count {
-                continue;
-            }
-            let col = columns_by_line[line_index];
-            columns_by_line[line_index] += 1;
+            let col = (positioned.cluster_index - lines[line_index].cluster_range.first()) as u32;
             let row = row_offset + positioned.line_index as u32;
-            let rect = shifted(positioned.rect(), y_offset);
-            visible.insert(positioned.range, VisibleCluster { row, col, rect });
-            interaction_clusters.push(InteractionCluster {
-                range: positioned.range,
-                rect,
-                row,
-                col,
-            });
-            let line_ends_after_cluster = positioned_clusters
+            if needs_positions {
+                let rect = shifted(positioned.rect(), y_offset);
+                visible.insert(positioned.range, VisibleCluster { row, col, rect });
+            }
+            let line_ends_after_cluster = clusters
                 .get(positioned_index + 1)
                 .is_none_or(|next| next.line_index != positioned.line_index);
             let cluster = &result.clusters[positioned.cluster_index as usize];
             if cluster.synthetic_kind.is_none()
                 && let Some(glyphs) = glyphs_by_cluster_range.get(&positioned.range)
+                && !glyphs.is_empty()
             {
                 let segment_id = source_segment_id(source_map, positioned.range);
                 let style = text_style_for_range(result, positioned.range, &mut text_style_cursor);
@@ -157,7 +207,7 @@ impl HuoziTiqianOutputAdapter {
                     };
                     let text = glyph_vertices_for_glyph(
                         glyph,
-                        &atlas_glyph,
+                        atlas_glyph,
                         positioned.draw_x + glyph.x,
                         positioned.baseline + glyph.y + y_offset,
                         row,
@@ -192,7 +242,7 @@ impl HuoziTiqianOutputAdapter {
                 };
                 let text = glyph_vertices_for_glyph(
                     glyph,
-                    &atlas_glyph,
+                    atlas_glyph,
                     line.indent + line.visual_width + glyph.x,
                     line.baseline + glyph.y + y_offset,
                     row,
@@ -233,6 +283,7 @@ impl HuoziTiqianOutputAdapter {
                         default_paints,
                     )
                 });
+                let col = line.cluster_range.into_iter().count() as u32;
                 for (glyph, x, y) in line.ellipsis_glyphs() {
                     let Some(atlas_glyph) = replay_atlas_glyph(huozi, glyph) else {
                         continue;
@@ -241,11 +292,11 @@ impl HuoziTiqianOutputAdapter {
                         .glyphs
                         .push(UnitVertices::Text(glyph_vertices_for_glyph(
                             glyph,
-                            &atlas_glyph,
+                            atlas_glyph,
                             x,
                             y + y_offset,
                             row,
-                            columns_by_line[index],
+                            col,
                             rect.top,
                             rect.bottom,
                             marker.font_size,
@@ -259,23 +310,7 @@ impl HuoziTiqianOutputAdapter {
         }
 
         let mut continuity_fallback = u32::MAX;
-        // 普通正文也有绘制层，只有背景和线条需要逐簇片段。
-        if result
-            .input
-            .rich_text
-            .iter()
-            .flat_map(|span| &span.layers)
-            .any(|layer| {
-                matches!(
-                    layer.kind,
-                    RichTextLayerKind::Background { .. }
-                        | RichTextLayerKind::Underline { .. }
-                        | RichTextLayerKind::LineThrough { .. }
-                )
-            })
-        {
-            let fragments =
-                result.rich_text_layer_cluster_segments_from_clusters(&positioned_clusters);
+        if !fragments.is_empty() {
             append_backgrounds(
                 &mut output,
                 huozi,
@@ -320,7 +355,8 @@ impl HuoziTiqianOutputAdapter {
             y_offset,
         );
 
-        output.interactions = interactions_from_tiqian_input(&interaction_clusters, result);
+        output.interactions =
+            interactions_from_tiqian_input(clusters, result, row_offset, y_offset);
         // 各类元素是分组追加的，这里统一排成逐字显示顺序，使输出满足"前缀即可见状态"的保证。
         output.sort_into_display_order();
         output
@@ -643,7 +679,7 @@ fn append_annotations(
                 .glyphs
                 .push(UnitVertices::Text(glyph_vertices_for_glyph(
                     glyph,
-                    &atlas_glyph,
+                    atlas_glyph,
                     origin_x + glyph.x,
                     decision.baseline_y + glyph.y + y_offset,
                     position.row,
@@ -674,7 +710,7 @@ fn append_annotations(
                     .glyphs
                     .push(UnitVertices::Text(glyph_vertices_for_glyph(
                         glyph,
-                        &atlas_glyph,
+                        atlas_glyph,
                         placement.draw_x + glyph.x,
                         placement.baseline_y + glyph.y + y_offset,
                         position.row,
@@ -693,7 +729,7 @@ fn append_annotations(
 }
 
 /// 按提椠选定的字体实例和字形编号查询图集。无墨迹的空白只占位。
-fn replay_atlas_glyph(huozi: &mut Huozi, glyph: &Glyph) -> Option<AtlasGlyph> {
+fn replay_atlas_glyph<'a>(huozi: &'a mut Huozi, glyph: &Glyph) -> Option<&'a AtlasGlyph> {
     if glyph.id != 0 && glyph.bounds.is_none() {
         return None;
     }
@@ -1010,13 +1046,6 @@ fn decoration_shape_paint(
     shape_paint(fallback.unwrap_or(&[]), color_space)
 }
 
-struct InteractionCluster {
-    range: TextRange,
-    rect: Rect,
-    row: u32,
-    col: u32,
-}
-
 struct IdentifiedRange {
     id: String,
     range: TextRange,
@@ -1025,8 +1054,10 @@ struct IdentifiedRange {
 }
 
 fn interactions_from_tiqian_input(
-    clusters: &[InteractionCluster],
+    clusters: &[PositionedCluster],
     result: &LayoutResult,
+    row_offset: u32,
+    y_offset: f32,
 ) -> Vec<Interaction> {
     let mut identified_ranges = result
         .input
@@ -1083,13 +1114,18 @@ fn interactions_from_tiqian_input(
         .filter_map(|interaction| {
             let start = clusters
                 .partition_point(|cluster| cluster.range.end() <= interaction.range.start());
-            let areas = clusters[start..]
+            let clusters = &clusters[start..];
+            let end =
+                clusters.partition_point(|cluster| cluster.range.start() < interaction.range.end());
+            let areas = clusters[..end]
                 .iter()
-                .take_while(|cluster| cluster.range.start() < interaction.range.end())
                 .map(|cluster| InteractionArea {
-                    rect: cluster.rect,
-                    row: cluster.row,
-                    col: cluster.col,
+                    rect: shifted(cluster.rect(), y_offset),
+                    row: row_offset + cluster.line_index as u32,
+                    col: (cluster.cluster_index
+                        - result.lines[cluster.line_index as usize]
+                            .cluster_range
+                            .first()) as u32,
                 })
                 .collect::<Vec<_>>();
             (!areas.is_empty()).then(|| Interaction {

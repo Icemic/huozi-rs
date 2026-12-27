@@ -143,7 +143,7 @@ SDF 图集以完整 `FontFaceId + glyph_id` 标识 glyph；normal、仿粗、仿
 
 `TextureAtlas` 是一个 `2048 × 2048` 的 RGBA 像素缓冲。四个颜色通道分别作为独立 page 使用。图集按 `128 × 128` 网格分配，glyph 可以占用多行、多列连续网格，以容纳连字或其他延展 glyph。缓存满时按 LRU 淘汰旧 glyph，清理其矩形区域后复用空间。
 
-每次 atlas 像素发生实际变化时，`image_version` 递增。对已缓存 glyph 的重复查询不会改变版本。
+每次 atlas 像素发生实际变化时，`image_version` 递增。对已缓存 glyph 的重复查询不会改变版本。顶点重放借用本次命中或写入的图集项。回退时提升同一字体的实际缺字图块，若图块已被淘汰则重新生成。`get_glyph_by_id` 直接返回借自 `Huozi` 的 `&Glyph`。如需在下一次查询后继续使用字形数据，请先复制所需字段或克隆字形。
 
 图集同时承载字形与非文字图形。图形模板由活字内部按需生成：圆角矩形（按整数半径）、圆点、线带、波浪周期与示亡号边框各一份，用到哪个生成哪个，在实例存续期间常驻、不参与 LRU 淘汰；空间不足时照常淘汰字形。模板的基准尺寸、过采样倍率与距离裕量都是内部数值决策，不对外暴露。
 
@@ -153,7 +153,9 @@ SDF 只处理单通道轮廓。彩色 glyph、缺少可用轮廓的 glyph 或轮
 
 相关文件：`src/layout/tiqian_output.rs`、`src/glyph_vertices.rs`、`src/layout/vertex.rs`、`src/layout/glyph_span.rs`。
 
-`HuoziTiqianOutputAdapter` 消费 tiqian 的最终 cluster、glyph run 和行信息：
+`HuoziTiqianOutputAdapter` 只为可见行中的簇登记正文 glyph，保留各 run 内和跨 run 的原始顺序。链接和对象的交互区域直接取自可见定位簇。只有图形、装饰、注音或行内对象需要额外建立按文本范围查询位置的索引。
+
+适配器消费 tiqian 的最终 cluster、glyph run 和行信息：
 
 1. 取最终 `draw_x`、baseline、glyph offset 和选定 `FontFaceId`。
 2. 查询或生成对应的 glyph-id SDF 图集项。
@@ -162,10 +164,10 @@ SDF 只处理单通道轮廓。彩色 glyph、缺少可用轮廓的 glyph 或轮
 5. 按 positioned cluster 分配 `row`、`col`；同一 cluster 的多个 glyph 和行尾连字符共用同一组编号。
 6. 按来源映射恢复 `SegmentId`，生成连续的 `SegmentGlyphSpan`。
 7. 静态布局保留提椠筛选后的行，编辑器按视口高度筛选完整行。重放行尾连字符、省略标记、拼音与注音符号。
-8. 转写 tiqian 的逐 cluster 富文本几何：背景、下划线、删除线、示亡号、专名号、书名号与着重号。
+8. 转写 tiqian 的逐 cluster 富文本几何：背景、下划线、删除线、示亡号、专名号、书名号与着重号。背景、下划线或删除线存在时，使用正文的整段定位簇调用一次 `rich_text_layer_cluster_segments_from_clusters`，背景与线条共用查询结果。
 9. 把同一个 authored range 的图形片段交给 `src/shape` 定形与切段，使每个片段自带顶点。
 10. 从 tiqian 的链接语义和行内对象生成 `Interaction` 与 `InteractionArea`，并输出对象自身的 `InlineObject` 结果。
-11. 把全部结果排成逐字显示顺序（见下）。
+11. 把全部结果排成逐字显示顺序（见下）。静态文档直接接管首批绘制元素及其来源数组，之后按段追加。交互数组独立接管，允许交互从后续段落开始。
 
 `UnitVertices` 是具名 enum，一条平铺序列同时表达文字、背景、线条、装饰与行内对象：
 
