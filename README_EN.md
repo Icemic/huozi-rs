@@ -26,6 +26,7 @@ Huozi (Rust) is a new generation version of [huozi.js](https://github.com/Icemic
 - Supports ordered font fallback
 - Supports shaping and glyph-id SDF atlases
 - Supports various text effects, including underline, strikethrough, color, etc.
+- Static layout supports document-wide line limits and inline or cross-paragraph ellipses, with custom markers and reserved space at the end of the line.
 - Outputs as images or textures, and provides vertex coordinates and texture coordinates for easy integration with any rendering engine
 - Plain-text input and rich-text editing state management, including cursor and selection, IME, cross-paragraph editing.
 - Provides comprehensive support for [W3C Requirements for Chinese Text Layout](https://www.w3.org/TR/clreq/), including kinsoku, punctuation spacing, line breaking, and line adjustment
