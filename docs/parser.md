@@ -125,7 +125,7 @@ Huozi 使用标签将输入文本转换为 `ParsedText`。标签可以表达局�
 [ruby text='tí qiàn']提椠[/ruby]
 ```
 
-在双引号值中，`\"` 表示双引号，`\\` 表示反斜杠；在单引号值中，`\'` 表示单引号，`\\` 表示反斜杠。其他反斜杠转义和未闭合引号会使整个标签头降级为正文。
+在双引号值中，`\"` 表示双引号，`\\` 表示反斜杠；在单引号值中，`\'` 表示单引号，`\\` 表示反斜杠。仅 `br` 的 `inlineEllipsis` 和 `blockEllipsis` 引号值还支持 `\r`、`\n`。其他反斜杠转义和未闭合引号会使整个标签头降级为正文。
 
 ### 重复属性和样式覆盖
 
@@ -250,6 +250,9 @@ Huozi 使用标签将输入文本转换为 `ParsedText`。标签可以表达局�
 
 | 属性 | 类型和值 |
 | --- | --- |
+| `inlineEllipsis`、`blockEllipsis` | 超宽行、超出高度或行数时的标记文字。`""` 表示启用截断且不画字形。 |
+| `inlineEllipsisOffset`、`blockEllipsisOffset` | 与同标签的对应文字一起设置，单位为布局像素，默认 0。正数预留行尾空间，负数允许越界。 |
+| `clearInlineEllipsis`、`clearBlockEllipsis` | `true` 关闭对应方向，即使文档配置了标记也不使用。`false` 不修改配置。 |
 | `indent` | `f32` 首行缩进，或 `auto` 表示交由自适应策略按行长决定。 |
 | `lineHeight` | `f32`，绝对行高。 |
 | `blockIndent` | `f32`，所有行的起始缩进。 |
@@ -275,7 +278,15 @@ Huozi 使用标签将输入文本转换为 `ParsedText`。标签可以表达局�
 正文[br whiteSpace=preserve textWrap=no-wrap tabSize=4 /]保留空白的单行段落
 ```
 
-`parse_text` 与 `parse_text_with` 保留全部 `ParsedParagraph`，四个布局入口都布局全部段落；连续 `[br /]` 形成的空段占一行高度但没有绘制元素。
+两个方向分别继承。下面的「乙」「丙」关闭行内省略，使用带 12px 预留的块标记。「丁」重新开启行内截断，沿用块标记。`none`、`false` 作为标记文字时按原文显示。只写偏移不会更改继承值。标记中的硬换行交给提椠替换为空格，CRLF 算一次。
+
+```text
+甲[br clearInlineEllipsis=true blockEllipsis="…" blockEllipsisOffset=12 /]乙[br /]丙[br inlineEllipsis="" /]丁
+```
+
+`parse_text` 与 `parse_text_with` 保留全部 `ParsedParagraph`。`LayoutStyle.max_lines` 和 `box_height` 只在文档上设置，经过 `[br /]` 不重置。连续 `[br /]` 形成的空段占一行。跨段省略使用最后一个完整行所在段的配置；如果该行为空，标记就在空行上。后段的 `[br]` 属性不会改变前段标记。
+
+编辑器保留 `[br]` 的省略属性。编辑、复制与输入法使用全文，`render` 只按视口裁剪。要显示省略效果，可将 `RichDocument::to_markup()` 写回的文本交给 `layout_parse`，从 `truncated` 和 `ellipses` 读取[静态布局结果](architecture.md#文本解析与布局入口)。
 
 ### `[object /]`
 

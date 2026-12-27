@@ -97,6 +97,10 @@ flowchart TD
 
 `LayoutStyle` 表示整个布局调用的宽高约束、相对基础字号的行高倍率、首行缩进（固定字数或 `Auto` 自适应策略）、整段缩进、段落 `align`、书写方向 `writingMode`、空白模式 `whiteSpace`、换行控制 `textWrap`、Tab stop `tabSize`、行长量化 `lineLengthGrid`、注音行高策略 `rubyLineHeightMode`、行内对象净空 `inlineObjectMinimumClearance` 和着重号净空 `emphasisDotGap`；`ParagraphStyleOverride` 保存 `[br /]` 对后续段落的同组覆盖字段。两者覆盖 Tiqian `ParagraphStyle` 的全部字段，其中 `writingMode` 仅透传，当前布局不消费。
 
+静态布局还可设置 `LayoutStyle.max_lines: Option<u32>`、`inline_ellipsis` 和 `block_ellipsis`。三者默认均为 `None`，即不限行、两种标记都关闭。`layout::Ellipsis` 包含纯文本 `text` 和以布局像素计的 `offset`。serde 接受字符串或对象，写出对象；例如 `"inlineEllipsis": "…"` 与 `"inlineEllipsis": {"text":"…","offset":0}` 等效。空字符串仍会截断。
+
+`[br /]` 不重置文档行数和高度。`ParagraphStyleOverride` 用 `Option<Option<Ellipsis>>` 分别记录两种标记。解析时先继承上一段，外层 `None` 使用文档默认值，`Some(None)` 显式关闭，`Some(Some(marker))` 覆盖文字和偏移。属性名和示例见[段落标签](parser.md#位置标签和段落)。
+
 ### 3. 字体、fallback 与 shaping 层
 
 相关文件：`src/font_backend.rs`。
@@ -122,12 +126,14 @@ variable font 会根据文字样式设置 `wght`，斜体请求优先设置 `ita
 - 将每个 run 的完整局部文字样式写入 tiqian 文字样式覆盖；
 - 将填充、描边、阴影写入 tiqian `RichTextPaint`；
 - 将背景、线条、注音、装饰、链接、技术文本、行内代码、自动间距、行内盒和对象写入对应的 Tiqian builder scope；
-- 将 `LayoutStyle` 与段落覆盖合并后转为 Tiqian `ParagraphStyle` 的全部字段（行高、首行缩进及其自适应策略、整段缩进、结束行对齐、书写方向、空白模式、换行控制、Tab stop、行长量化、注音行高策略、两项净空），并设置宽高约束；
+- 合并 `LayoutStyle` 与段落覆盖，得到 tiqian 的基础段落样式。静态入口在 `static_paragraph_builder` 中另加行内和块省略标记，传入宽度、剩余高度和剩余行数。单段行数上限不超过 `i32::MAX`；
 - 同时建立私有 `HuoziSourceMap`，关联显示文本 scalar range 与原始 `SourceRange`。
 
 tiqian 是段落几何的唯一来源。它负责字体请求时机、shaping 结果消费、CLREQ 标点规则、断行、行调整和最终 placement。Huozi 不维护另一套字符 advance、标点压缩、悬挂标点、断行或两端对齐规则。`LayoutStyle.align` 的 `Start`、`Center`、`End` 映射为 Tiqian `LastLineAlignment`；段落结束行居中或靠末端，自动换行行继续使用 Tiqian 的既有正文行调整。`box_width` 未指定时，`Center` 与 `End` 退化为 `Start`，避免非有限位置。
 
-`layout_parse` 与 `layout_parse_with` 逐段调用这个适配器：每段建立自己的 tiqian 段落，段落之间的纵向坐标与视觉行号由 `DocumentBuilder` 累加。此外，输入适配在每个输入 Segment 的显示范围端点处声明 tiqian source boundary，使 cluster 不跨 Segment，每个绘制元素只属于一个 `SegmentId`；同时把富文本范围的身份写进 tiqian 层身份，供输出侧把同一个 range 的片段归为一组。
+`layout_parse` 与 `layout_parse_with` 逐段调用这个适配器：每段建立自己的 tiqian 段落，段落之间的纵向坐标与视觉行号由 `DocumentBuilder` 累加。此外，输入适配在每个输入 Segment 的显示范围端点处声明 tiqian source boundary，使 cluster 不跨 Segment，每个绘制元素至多属于一个 `SegmentId`；同时把富文本范围的身份写进 tiqian 层身份，供输出侧把同一个 range 的片段归为一组。
+
+两个编辑器只使用基础段落样式，不应用静态行数限制和标记。`RichDocument` 保留段落覆盖，`to_markup()` 可写回 `[br]` 省略属性。编辑器继续按全文计算光标和选区，`box_height` 仅在渲染时裁剪。
 
 ### 5. SDF 图集层
 
@@ -155,7 +161,7 @@ SDF 只处理单通道轮廓。彩色 glyph、缺少可用轮廓的 glyph 或轮
 4. 将 tiqian 保留的 fill、stroke、shadow paint 写为顶点层。
 5. 按 positioned cluster 分配 `row`、`col`；同一 cluster 的多个 glyph 和行尾连字符共用同一组编号。
 6. 按来源映射恢复 `SegmentId`，生成连续的 `SegmentGlyphSpan`。
-7. 只输出完整落入 `box_height` 的行，并重放 tiqian 提供的行尾连字符 glyph、ruby 与 bopomofo。
+7. 静态布局保留提椠筛选后的行，编辑器按视口高度筛选完整行。重放行尾连字符、省略标记、拼音与注音符号。
 8. 转写 tiqian 的逐 cluster 富文本几何：背景、下划线、删除线、示亡号、专名号、书名号与着重号。
 9. 把同一个 authored range 的图形片段交给 `src/shape` 定形与切段，使每个片段自带顶点。
 10. 从 tiqian 的链接语义和行内对象生成 `Interaction` 与 `InteractionArea`，并输出对象自身的 `InlineObject` 结果。
@@ -189,11 +195,29 @@ shadow → stroke → fill
 
 每个元素自带顶点，但数组顺序是逐字顺序，与绘制层顺序不同，因此提交前需要按固定绘制层拼一遍：背景的阴影、描边、填充，文字的阴影、描边、填充，然后是装饰与对象。这一步是纯顶点搬运，不涉及图集与模板。
 
-文字角色 `TextRole` 区分正文、ruby 与注音符号；三者共用同一个 SDF 图集与 shader。注音直接重放 tiqian 已 shaping 的 glyph 与最终位置，不从注音文本再次 shaping。
+文字角色 `TextRole` 区分正文、合成行尾标记、拼音注音与注音符号，共用同一个 SDF 图集与 shader。注音和标记直接重放提椠已经定位的字形。
+
+### 行尾标记
+
+适配器逐行读取 `ellipsis_glyphs()`，按字形的字体实例与编号查询图集。提椠已计入字号、基线偏移、字间距与对齐，活字只补上段落在文档中的纵向偏移。没有正文簇时仍能重放标记。独立空段的标记位于 `layout.empty_line`，此时用空行盒的缩进加视觉宽度计宽，沿用普通段落的容器宽度上限。
+
+`style_source` 指向最后保留的正文样式，决定填充、描边和阴影。没有来源时采用段落默认文字样式。背景、下划线和删除线沿用提椠延伸后的片段。链接、对象、注音和着重号只关联可见正文，标记没有交互区域。
+
+合成标记的所有字形都使用 `TextRole::Ellipsis`，即使跨字体也共用行尾单独一列。只有标记时列号为 0。逐字显示时按 `(row, col)` 一次取出整枚标记。标记字形没有 `SegmentId`，同一来源在标记两侧分别生成 `SegmentGlyphSpan`。原文中的「……」仍是 `TextRole::Body`。
 
 ### 多段文档
 
-`DocumentBuilder` 依次布局 `ParsedText` 的每个段落：段落自身的坐标加上前面段落的累积高度与视觉行数后进入文档坐标，`row` 在整个文档内连续、不在段落边界重置。连续 `[br /]` 形成的空段占一行高度但没有绘制元素。每个段落继续使用各自的 `ParagraphStyleOverride`，每段独立调用 tiqian，不在 Huozi 中合并文本后重新模拟段落规则。
+`layout_parse` 和 `layout_parse_with` 按段落顺序排版。整份文档共用 `max_lines` 与 `box_height`，每段传入剩余行数和高度。`DocumentBuilder` 把段落坐标平移到文档坐标，`row` 从 0 连续计数。遇到首个无法完整显示的行时停止向后取行，后面的短段即使能放下也不再显示。仅行内截短时仍可继续显示后段。
+
+行底边等于剩余高度算完整。开启块省略时，最后一个完整行承载本段的块标记，没有完整行就不画标记。关闭块省略时保留顶部在视口内的相交行，字形、基线和行盒沿用原坐标。此时静态输出的 `height` 可大于 `box_height`，调用方按视口裁剪像素和命中。例如三行各 48px、视口高 120px，关闭块省略时输出高 144px，开启时只输出前两行，第二行尝试块标记。行数上限始终有效。
+
+跨段标记取决于最后一个完整行所在段的配置。提椠用 `layout.has_hidden_lines` 报告本段未完整显示的行，活字用 `BlockContinuation` 告知提椠后面是否还有段落：
+
+1. 末段用 `None`，其余段首次布局传 `Following`。本段内部已有隐藏行，或后面还有段落且本段用完额度时，提椠直接尝试块标记。全文都能放下时无需标记。
+2. 只有本段开启块省略、后面还有段落、尚有行数且余高有限并大于零时，暂存本段结果与来源表。下一段的输入扣除暂存段占用的行数和高度，连续样式身份也从暂存段之后开始。
+3. 下一段首行完整放下时，提交暂存段并复用下一段结果。否则释放探测结果，取回暂存段原输入，以 `Hidden` 重排一次后结束。这样能按原文重新选择断点，替换先前的行内标记。每份文档最多额外重排一次，只有最终结果生成顶点、来源区间和交互区。
+
+硬换行末尾的空行在普通行列表里。连续或末尾 `[br /]` 形成的独立空段按提椠的 `layout.empty_line` 计一行、一次高度。最后完整行为空行时，标记直接落在该行，遵循该段缩进和对齐。单段接口 `layout`、`layout_plain` 的空文本仍为零内容行。
 
 ### 7. 编辑层（`editing` feature）
 
@@ -211,7 +235,9 @@ shadow → stroke → fill
 
 `RichTextEditor` 提供文档级富文本编辑：文档坐标由各段显示文本与一个虚拟段落分隔符组成，支持跨段移动、选择、复制与删除、段落拆分合并。每个段落缓存 `LayoutResult`、`LayoutInteractionIndex`、高度、宽度、`y_offset`、`row_offset` 与脏标记，编辑只重排受影响段落并按缓存高度重算后续段落位置。`DocumentSelection` 保存文档级 anchor/focus、粒度与 `h_pos`；单段操作复用 tiqian `Cursor` / `Selection` / `LayoutInteractionIndex`，跨段操作由编辑器组合。插入与删除经范围替换继承样式与范围；IME preedit 以投影副本 overlay、下划线 layer 与 source boundary 实现，不修改文档模型。`set_document` 用于替换文档并保留布局样式、约束选区；样式命令与状态查询委托文档层，只把实际修改的段落标记为待更新并刷新布局，命令与查询复用偏移表并二分定位目标段，无变化的样式命令保留文档代号和缓存，`clear_local_formatting` 同时清除局部文字样式与全部范围语义，`document_revision` 记录内容与样式修改供原始标记同步防止循环。`RichEditorLayout` 提供按段落的布局/几何访问、文档级选区与光标几何、IME 候选区、复制投影和基于缓存布局的 `render` 输出；只有 `render` 访问图集与 SDF 顶点。
 
-官方渲染示例 `examples/render` 提供富文本与纯文本两种编辑模式（`F1` 切换）：富文本模式使用 `RichTextEditor`，底部面板包含原始标记文本编辑区与工具栏，原始文本修改后解析更新预览，预览或工具栏修改后规范写回标记文本并用文档修改代号防止循环；工具栏覆盖文字样式、范围语义、装饰、注音、链接、行内盒与描边/阴影参数，按钮状态随选区变化，参数输入在选区或文档代号变化时回填统一属性值。纯文本模式使用 `PlainEditor`。示例负责把画布指针、键盘与 IME 事件映射到编辑器，通过 egui 平台输出统一设置画布与文本控件的 IME 状态。选区和光标使用前景层绘制，按光标位置调整滚动。
+桌面端执行 `cargo run --release --example render -- --ellipsis` 可查看[静态省略样张](../examples/render/ellipsis.rs)。八组样张直接调用 `layout_parse`，共用编辑示例的 SDF 图集与绘制管线。样张 06 用 `EllipsisPlacement.rect.right` 定位额外绘制的「展开」文字。样张 07、08 用相同的 90px 视口展示半行裁剪和块省略，WGPU 的裁剪矩形按窗口缩放比例换算成物理像素。
+
+不传参数时，`examples/render` 提供富文本与纯文本两种编辑模式（`F1` 切换）：富文本模式使用 `RichTextEditor`，底部面板包含原始标记文本编辑区与工具栏，原始文本修改后解析更新预览，预览或工具栏修改后规范写回标记文本并用文档修改代号防止循环；工具栏覆盖文字样式、范围语义、装饰、注音、链接、行内盒与描边/阴影参数，按钮状态随选区变化，参数输入在选区或文档代号变化时回填统一属性值。纯文本模式使用 `PlainEditor`。示例负责把画布指针、键盘与 IME 事件映射到编辑器，通过 egui 平台输出统一设置画布与文本控件的 IME 状态。选区和光标使用前景层绘制，按光标位置调整滚动。
 
 `RichDocument::to_markup` 的可表达范围沿用追加式标签语法。首段非默认段落覆盖无法写回，继承的字体族、描边与阴影也无法局部移除，此时记录警告并保留可表达部分。行内代码背景与文字的独立描边/阴影同样受此限制。开发构建暂用 `../tiqian-rs` path patch，发布前需更新到包含 editing 的 tiqian 版本并移除 patch。
 
@@ -228,7 +254,7 @@ Vec<Segment>
   → LayoutInput + HuoziSourceMap
   → tiqian LayoutResult
   → glyph-id SDF atlas
-  → RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height }
+  → RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, truncated, ellipses, width, height }
 ```
 
 来源映射链：
@@ -273,10 +299,14 @@ Segment.id
 | `Huozi::layout`            | 直接布局已有 `TextSpan`。             | `RichTextLayoutOutput`                 |
 
 ```text
-RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height }
+RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, truncated, ellipses, width, height }
 ```
 
 `glyphs` 是按逐字显示顺序排列的绘制元素序列，`segment_glyph_spans` 是 `SegmentId` 到 `glyphs` 连续下标范围的映射，`interactions` 是链接和行内对象的命中区域。解析入口返回字符串错误；`layout` 本身接收已结构化的文本，不再进行解析。
+
+静态布局中，行内正文被截短、行数或高度不足时，`truncated` 为真。`ellipses` 按文档行号记录实际采用的标记。块标记放不下时，文档可能已截断但列表为空。成功应用空字符串时，列表保留零宽记录。编辑器渲染只裁剪视口，返回 `truncated = false` 和空列表。
+
+每条 `EllipsisPlacement` 包含从 0 开始的文档行号 `row`、方向 `direction`（`Inline` 或 `Block`）、占用框 `rect` 和布局像素偏移 `offset`。`rect` 来自平移到文档坐标的 `ellipsis_bounds()`，不含标记前的自动间距或行尾预留区。负偏移可让标记超出容器。
 
 ### 输入、样式与输出类型
 
@@ -291,7 +321,8 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 | `LayoutStyle`                     | 段落宽高、行高倍率、缩进、对齐、空白与换行、行长量化、注音与净空等整次布局默认值。 |
 | `ColorSpace`                      | 顶点颜色为线性或 sRGB 数值。              |
 | `UnitVertices` / `ShapeVertices` / `Vertex` | 一条平铺的绘制元素序列、图形顶点组与顶点格式。 |
-| `TextRole`                        | 正文、拼音注音与注音符号。                |
+| `TextRole`                        | 正文、合成行尾标记、拼音注音与注音符号。 |
+| `EllipsisPlacement` / `EllipsisDirection` | 行尾标记的文档几何与省略方向。 |
 | `DecorationShape` / `DecorationWave` | 装饰片段的几何与波浪参数。           |
 | `RichTextLayoutOutput`            | 四个布局入口的统一返回类型。              |
 | `Interaction` / `InteractionArea` | 链接与行内对象的命中区域及 `row`、`col`。  |
@@ -300,7 +331,7 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 
 `Vertex::desc()` 仅在启用 `wgpu` feature 时可用。非文字图形的颜色、描边与阴影参数（内部类型 `ShapePaint`）在生成顶点时就换算进顶点字段，不再出现在公开结果里；`sdf` 模块与形状模板都是内部实现。
 
-`[br /]` 会在 `ParsedText` 中保留多个逻辑段落及后续段落样式，四个布局入口都布局全部段落；连续 `[br /]` 形成的空段占一行高度但没有绘制元素。
+`[br /]` 在 `ParsedText` 中保留逻辑段落及后续段落样式。两个富文本入口按文档限额取连续前缀。连续 `[br /]` 形成的空段占一行，可单独显示块标记。
 
 多段组合时，背景、线条、装饰、注音与行内对象的纵向坐标都会加上当前段落的文档 `y` 偏移，与正文 glyph 的文档坐标保持一致。
 
@@ -343,7 +374,7 @@ RichTextLayoutOutput { glyphs, segment_glyph_spans, interactions, width, height 
 典型用户流程如下：
 
 1. 将首选字体和 fallback 字体按优先级构造为 `Vec<FontSource>`；需要角色优先级时，为来源设置 `FontSourceKind`，再创建一个 `Huozi`。
-2. 使用 `layout_parse`、`layout_plain` 或 `layout` 获得 `RichTextLayoutOutput`：绘制元素序列、来源映射、交互区域和布局尺寸。
+2. 使用 `layout_parse`、`layout_plain` 或 `layout` 获得 `RichTextLayoutOutput`：绘制元素序列、来源映射、交互区域、截断状态、标记列表和布局尺寸。
 3. 比较 `image_version()`；版本改变时将 `texture_pixels().pixels()` 上传为 RGBA atlas。
 4. 按固定绘制层顺序把可见元素的顶点拼成一份缓冲：背景的阴影、描边、填充，文字的阴影、描边、填充，然后是装饰与对象。
 5. 在 shader 中按 `Vertex.page` 选择 atlas 通道，并使用顶点携带的 SDF 参数计算 coverage。
