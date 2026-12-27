@@ -259,26 +259,46 @@ impl HuoziTiqianOutputAdapter {
         }
 
         let mut continuity_fallback = u32::MAX;
-        append_backgrounds(
-            &mut output,
-            huozi,
-            result,
-            source_map,
-            &visible,
-            color_space,
-            y_offset,
-            &mut continuity_fallback,
-        );
-        append_lines(
-            &mut output,
-            huozi,
-            result,
-            source_map,
-            &visible,
-            color_space,
-            y_offset,
-            &mut continuity_fallback,
-        );
+        // 普通正文也有绘制层，只有背景和线条需要逐簇片段。
+        if result
+            .input
+            .rich_text
+            .iter()
+            .flat_map(|span| &span.layers)
+            .any(|layer| {
+                matches!(
+                    layer.kind,
+                    RichTextLayerKind::Background { .. }
+                        | RichTextLayerKind::Underline { .. }
+                        | RichTextLayerKind::LineThrough { .. }
+                )
+            })
+        {
+            let fragments =
+                result.rich_text_layer_cluster_segments_from_clusters(&positioned_clusters);
+            append_backgrounds(
+                &mut output,
+                huozi,
+                result,
+                &fragments,
+                source_map,
+                &visible,
+                color_space,
+                y_offset,
+                &mut continuity_fallback,
+            );
+            append_lines(
+                &mut output,
+                huozi,
+                result,
+                &fragments,
+                source_map,
+                &visible,
+                color_space,
+                y_offset,
+                &mut continuity_fallback,
+            );
+        }
         append_decorations(
             &mut output,
             huozi,
@@ -378,6 +398,7 @@ fn append_backgrounds(
     output: &mut ParagraphOutput,
     huozi: &mut Huozi,
     result: &LayoutResult,
+    layers: &[RichTextLayerClusterSegment],
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
@@ -386,7 +407,7 @@ fn append_backgrounds(
 ) {
     let mut fragments = Vec::new();
     let mut segments = Vec::new();
-    for fragment in result.rich_text_layer_cluster_segments() {
+    for fragment in layers {
         let Some(layer) = fragment.span.layers.first() else {
             continue;
         };
@@ -400,7 +421,7 @@ fn append_backgrounds(
             group: FragmentGroup::Range(continuity_id(layer.id, continuity_fallback)),
             row: position.row,
             col: position.col,
-            rect: shifted(fragment_rect(&fragment), y_offset),
+            rect: shifted(fragment_rect(fragment), y_offset),
             corner_radii: fragment.corner_radii.unwrap_or(default_corner_radii()),
             paint: shape_paint(&layer.paints, color_space),
         });
@@ -430,6 +451,7 @@ fn append_lines(
     output: &mut ParagraphOutput,
     huozi: &mut Huozi,
     result: &LayoutResult,
+    layers: &[RichTextLayerClusterSegment],
     source_map: &HuoziSourceMap,
     visible: &HashMap<TextRange, VisibleCluster>,
     color_space: &ColorSpace,
@@ -438,7 +460,7 @@ fn append_lines(
 ) {
     let mut fragments = Vec::new();
     let mut segments = Vec::new();
-    for fragment in result.rich_text_layer_cluster_segments() {
+    for fragment in layers {
         let Some(layer) = fragment.span.layers.first() else {
             continue;
         };

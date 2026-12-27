@@ -332,9 +332,19 @@ impl DocumentBuilder {
         self.width = self.width.max(output.width);
         self.height += output.height;
         self.rows += output.visual_lines;
-        self.glyphs.extend(output.glyphs);
-        self.glyph_segments.extend(output.glyph_segments);
-        self.interactions.extend(output.interactions);
+        // 绘制元素与来源一一对应；空段可先占行，交互也可能从更晚的段落才开始。
+        if self.glyphs.is_empty() {
+            self.glyphs = output.glyphs;
+            self.glyph_segments = output.glyph_segments;
+        } else {
+            self.glyphs.extend(output.glyphs);
+            self.glyph_segments.extend(output.glyph_segments);
+        }
+        if self.interactions.is_empty() {
+            self.interactions = output.interactions;
+        } else {
+            self.interactions.extend(output.interactions);
+        }
     }
 
     fn finish(self) -> RichTextLayoutOutput {
