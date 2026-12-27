@@ -89,6 +89,106 @@ fn rich_editor_preserves_br_markers_but_excludes_them_from_projected_input() {
 }
 
 #[test]
+fn static_ellipsis_survives_rich_ime_edit_but_only_affects_static_output() {
+    let mut huozi = engine();
+    let mut snapshot = |enabled: bool| {
+        let sample = if enabled {
+            "甲乙丙丁[br inlineEllipsis=末 blockEllipsis=更多 blockEllipsisOffset=16 /]第二段[br /]尾"
+        } else {
+            "甲乙丙丁[br /]第二段[br /]尾"
+        };
+        let mut editor = editor_from_parsed(&huozi, sample);
+        editor.set_layout_style(LayoutStyle {
+            box_width: Some(64.0),
+            box_height: Some(100.0),
+            text_wrap: huozi::layout::TextWrapMode::NoWrap,
+            max_lines: enabled.then_some(1),
+            inline_ellipsis: enabled.then(|| huozi::layout::Ellipsis::new("…")),
+            block_ellipsis: enabled.then(|| huozi::layout::Ellipsis::new("…")),
+            ..no_grid_layout()
+        });
+        editor.select_all(&mut huozi);
+        let view = editor.layout(&mut huozi);
+        for i in 0..3 {
+            let paragraph = view.paragraph_result(i).unwrap();
+            assert!(paragraph.lines.iter().all(|line| line.ellipsis.is_none()));
+        }
+        assert_eq!(
+            "甲乙丙丁\n第二段\n尾",
+            view.selected_text_for_copy().unwrap().as_str()
+        );
+        let selection = view.selection_geometry();
+        assert!(selection.iter().any(|r| r.bottom > 100.0));
+        let output = view.render(&mut huozi, ColorSpace::SRGB);
+        assert!(!output.truncated && output.ellipses.is_empty());
+        assert_eq!((96, 7), (output.height, output.glyphs.len()));
+        editor.move_to_text_end(&mut huozi);
+        editor.set_compose(&mut huozi, "你好", Some((3, 3)));
+        let view = editor.layout(&mut huozi);
+        let caret = view.cursor_geometry(1.0).unwrap();
+        let ime = view.ime_cursor_area();
+        assert!(caret.bottom > 100.0);
+        let composed = view.render(&mut huozi, ColorSpace::SRGB);
+        assert!(!composed.truncated && composed.ellipses.is_empty());
+        assert_outputs_equal(&output, &composed, "视口外的输入法预编辑");
+        editor.finish_compose(&mut huozi);
+        (
+            output,
+            (selection, caret, ime),
+            editor.document().to_markup(),
+        )
+    };
+    let (off, before, _) = snapshot(false);
+    let (on, after, markup) = snapshot(true);
+    assert_eq!(before, after);
+    assert_outputs_equal(&off, &on, "富文本省略开关");
+    assert!(markup.ends_with("尾你好"), "{markup}");
+    assert!(markup.contains("inlineEllipsis=末"));
+    let segments = vec![Segment::dummy(&markup)];
+    // 末段从上一段继承行内标记，提交预编辑文字后才会超宽。
+    let inline = huozi
+        .layout_parse(
+            &segments,
+            &LayoutStyle {
+                box_width: Some(64.0),
+                text_wrap: huozi::layout::TextWrapMode::NoWrap,
+                ..no_grid_layout()
+            },
+            &TextStyle::default(),
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert!(inline.truncated);
+    assert_eq!(2, inline.ellipses.len());
+    for (row, marker) in [1, 2].into_iter().zip(&inline.ellipses) {
+        assert_eq!(huozi::layout::EllipsisDirection::Inline, marker.direction);
+        assert_eq!((row, 32.0), (marker.row, marker.rect.width()));
+    }
+    let output = huozi
+        .layout_parse(
+            &segments,
+            &LayoutStyle {
+                box_width: Some(192.0),
+                max_lines: Some(2),
+                ..no_grid_layout()
+            },
+            &TextStyle::default(),
+            ColorSpace::SRGB,
+            None,
+        )
+        .unwrap();
+    assert!(output.truncated);
+    assert_eq!(1, output.ellipses.len());
+    let marker = output.ellipses[0];
+    assert_eq!(huozi::layout::EllipsisDirection::Block, marker.direction);
+    assert_eq!(
+        (1, 64.0, 16.0),
+        (marker.row, marker.rect.width(), marker.offset)
+    );
+}
+
+#[test]
 fn multi_paragraph_navigation_and_cross_selection() {
     let mut huozi = engine();
     let mut editor = editor_from_parsed(&huozi, "abc def[br /]ghi jkl");

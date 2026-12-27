@@ -57,6 +57,57 @@ fn plain_editor_input_ignores_static_line_and_marker_settings() {
 }
 
 #[test]
+fn static_ellipsis_does_not_change_plain_editing_or_rendering() {
+    let mut huozi = engine();
+    let sample = "甲乙丙丁\n末行";
+    let mut snapshot = |enabled: bool| {
+        let mut editor = plain_editor(
+            TextStyle::default(),
+            LayoutStyle {
+                box_width: Some(64.0),
+                box_height: Some(60.0),
+                text_wrap: huozi::layout::TextWrapMode::NoWrap,
+                max_lines: enabled.then_some(0),
+                inline_ellipsis: enabled.then(|| huozi::layout::Ellipsis::new("…")),
+                block_ellipsis: enabled.then(|| huozi::layout::Ellipsis::new("末")),
+                ..layout_no_grid()
+            },
+            sample,
+        );
+        editor.select_all(&mut huozi);
+        let view = editor.layout(&mut huozi);
+        assert!(
+            view.result()
+                .lines
+                .iter()
+                .all(|line| line.ellipsis.is_none())
+        );
+        assert_eq!(sample, view.selected_text_for_copy().unwrap().as_str());
+        let selection = view.selection_geometry();
+        assert!(selection.iter().any(|rect| rect.bottom > 60.0));
+        let output = view.render(&mut huozi, ColorSpace::SRGB);
+        assert!(!output.truncated && output.ellipses.is_empty());
+        assert_eq!((48, 4), (output.height, output.glyphs.len()));
+        editor.move_to_text_end(&mut huozi);
+        editor.set_compose("你好", Some((3, 3)));
+        let view = editor.layout(&mut huozi);
+        let caret = view.cursor_geometry(1.0).unwrap();
+        let ime = view.ime_cursor_area();
+        assert!(caret.bottom > 60.0);
+        let composed = view.render(&mut huozi, ColorSpace::SRGB);
+        assert!(!composed.truncated && composed.ellipses.is_empty());
+        assert_outputs_equal(&output, &composed, "视口外的输入法预编辑");
+        editor.finish_compose();
+        assert_eq!("甲乙丙丁\n末行你好", editor.raw_text());
+        (output, (selection, caret, ime))
+    };
+    let (off, before) = snapshot(false);
+    let (on, after) = snapshot(true);
+    assert_eq!(before, after);
+    assert_outputs_equal(&off, &on, "纯文本省略开关");
+}
+
+#[test]
 fn plain_editor_empty_input_exposes_caret_geometry_and_ime_area() {
     let mut huozi = engine();
     let mut editor = PlainEditor::new(TextStyle::default());

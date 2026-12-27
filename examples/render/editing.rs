@@ -276,7 +276,7 @@ impl State {
         self.editor.toggle_mode();
     }
 
-    fn ensure_huozi(&mut self) -> bool {
+    pub(super) fn ensure_huozi(&mut self) -> bool {
         if self.huozi.is_none() {
             let enabled_fonts = self
                 .font_fallbacks

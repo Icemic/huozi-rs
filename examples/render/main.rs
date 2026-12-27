@@ -35,6 +35,7 @@ use crate::{
 
 mod defaults;
 mod editing;
+mod ellipsis;
 mod fonts;
 mod mvp;
 mod texture;
@@ -218,7 +219,8 @@ pub struct State {
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
 
-    // 编辑模式与文档状态
+    // 独立静态样张不接收画布编辑事件。
+    show_ellipsis: bool,
     pub(crate) editor: EditorState,
 
     // Layout and style configuration
@@ -553,6 +555,8 @@ impl State {
             egui_context,
             egui_state,
             egui_renderer,
+            show_ellipsis: !cfg!(target_arch = "wasm32")
+                && std::env::args_os().any(|arg| arg == "--ellipsis"),
             editor,
             background_color: wgpu::Color {
                 r: 0.160,
@@ -589,8 +593,14 @@ impl State {
     }
 
     fn update(&mut self, window: &Window) {
-        // 构建 UI；render_control_panel_ui 在面板布局完成后同步编辑器、布局与覆盖层。
-        let mut full_output = render_control_panel_ui(self, window);
+        let mut full_output = if self.show_ellipsis {
+            let input = self.egui_state.take_egui_input(window);
+            self.egui_context
+                .clone()
+                .run_ui(input, |ui| self.show_ellipsis_samples(ui))
+        } else {
+            render_control_panel_ui(self, window)
+        };
 
         // 画布和 egui 输入框共用平台 IME 开关，避免从源码切回画布时关闭输入法。
         if let Some(ime) = full_output.platform_output.ime.as_mut() {
@@ -682,18 +692,22 @@ impl State {
                 vertex.position[1] -= self.scroll;
             }
         }
+        self.upload_mesh(&vertices, &indices);
+    }
+
+    fn upload_mesh(&mut self, vertices: &[Vertex], indices: &[u32]) {
         let vertex_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Vertex Buffer"),
-                contents: bytemuck::cast_slice(&vertices),
+                contents: bytemuck::cast_slice(vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let index_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Index Buffer"),
-                contents: bytemuck::cast_slice(&indices),
+                contents: bytemuck::cast_slice(indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
 
@@ -743,6 +757,16 @@ impl State {
             let num_indices = self.num_indices.unwrap();
 
             if self.vertex_buffer.as_ref().unwrap().size() > 0 {
+                if self.show_ellipsis {
+                    let bottom = (ellipsis::clip_bottom() * self.egui_context.pixels_per_point())
+                        .round() as u32;
+                    render_pass.set_scissor_rect(
+                        0,
+                        0,
+                        self.config.width,
+                        bottom.min(self.config.height),
+                    );
+                }
                 render_pass.set_pipeline(&self.render_pipeline);
                 render_pass.set_bind_group(0, &self.mvp_bind_group, &[]);
                 render_pass.set_bind_group(1, &self.texture_bind_group, &[]);
@@ -949,6 +973,12 @@ impl ApplicationHandler for App {
                     window.request_redraw();
                 }
             }
+            WindowEvent::Resized(physical_size) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.resize(physical_size);
+                }
+            }
+            _ if self.state.as_ref().is_some_and(|s| s.show_ellipsis) => {}
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -988,11 +1018,6 @@ impl ApplicationHandler for App {
                 }
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
-                }
-            }
-            WindowEvent::Resized(physical_size) => {
-                if let Some(state) = self.state.as_mut() {
-                    state.resize(physical_size);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
