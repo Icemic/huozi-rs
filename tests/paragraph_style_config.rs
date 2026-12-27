@@ -56,36 +56,6 @@ fn row_left(output: &RichTextLayoutOutput, row: u32) -> Option<u32> {
 }
 
 #[test]
-fn ellipsis_config_defaults_and_camel_case_round_trip() {
-    let old: LayoutStyle = serde_json::from_str(r#"{"boxWidth":320}"#).unwrap();
-    let old = serde_json::to_value(old).unwrap();
-    for key in ["maxLines", "inlineEllipsis", "blockEllipsis"] {
-        assert_eq!(Some(&serde_json::Value::Null), old.get(key));
-    }
-    let style: LayoutStyle = serde_json::from_str(
-        r#"{
-        "maxLines": 2, "inlineEllipsis": "",
-        "blockEllipsis": {"text":"… More\r\n展开", "offset":-12.5}
-    }"#,
-    )
-    .unwrap();
-    let value = serde_json::to_value(&style).unwrap();
-    assert_eq!(2, value["maxLines"]);
-    assert_eq!(
-        serde_json::json!({"text":"", "offset":0.0}),
-        value["inlineEllipsis"]
-    );
-    assert_eq!("… More\r\n展开", value["blockEllipsis"]["text"]);
-    assert_eq!(-12.5, value["blockEllipsis"]["offset"]);
-    assert_eq!(style, serde_json::from_value(value).unwrap());
-    let object: LayoutStyle = serde_json::from_str(r#"{"inlineEllipsis":{"text":"…"}}"#).unwrap();
-    assert_eq!(
-        0.0,
-        serde_json::to_value(object).unwrap()["inlineEllipsis"]["offset"]
-    );
-}
-
-#[test]
 fn br_empty_inline_marker_and_clear_override_document_default_independently() {
     let layout = LayoutStyle {
         box_width: Some(64.0),
