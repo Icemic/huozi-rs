@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.31.0 (2026-12-27)
+
+### Chore
+
+ - <csr-id-80a31e2acd0e6d128491c60c75f0d29f9b3fd109/> upgrade tiqian to 0.13
+
+### Documentation
+
+ - <csr-id-dd2832538cf7ef46428f1ead7a6955a14f85a5aa/> document ellipsis behavior and validation results
+ - <csr-id-abf2ad92923063acf19d0e6d22ca1efef5153222/> document static layout ellipsis support
+
+### New Features
+
+ - <csr-id-45976c5e79a1f4833b774a8429493745221bf29a/> add static ellipsis gallery and verify editor isolation
+ - <csr-id-2d32f7e0f01748ea5a1ea5679c865cf2a60d8e34/> preserve partial lines and block ellipses across paragraphs
+ - <csr-id-77de3f54d8a3023ec57408ffdd06688a34d597d4/> render ellipsis markers and expose truncation metadata
+ - <csr-id-df9cab1c693776d95df57234ad07b89de40bfc13/> add static layout line limits and ellipsis markers
+
+### Performance
+
+ - <csr-id-422d2231aa822e630a94a9757db183cdae74de3e/> reduce layout replay allocations and glyph cloning
+ - <csr-id-7422d05e6831d1e0d8923ca8e805b974502db451/> reuse positioned layer fragments during layout output
+
+### Test
+
+ - <csr-id-d99f1ef35065d7369404a1a9674d92bc77049876/> remove ellipsis config serialization coverage
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 10 commits contributed to the release.
+ - 5 days passed between releases.
+ - 10 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Upgrade tiqian to 0.13 ([`80a31e2`](https://github.com/Icemic/huozi-rs/commit/80a31e2acd0e6d128491c60c75f0d29f9b3fd109))
+    - Reduce layout replay allocations and glyph cloning ([`422d223`](https://github.com/Icemic/huozi-rs/commit/422d2231aa822e630a94a9757db183cdae74de3e))
+    - Reuse positioned layer fragments during layout output ([`7422d05`](https://github.com/Icemic/huozi-rs/commit/7422d05e6831d1e0d8923ca8e805b974502db451))
+    - Remove ellipsis config serialization coverage ([`d99f1ef`](https://github.com/Icemic/huozi-rs/commit/d99f1ef35065d7369404a1a9674d92bc77049876))
+    - Document ellipsis behavior and validation results ([`dd28325`](https://github.com/Icemic/huozi-rs/commit/dd2832538cf7ef46428f1ead7a6955a14f85a5aa))
+    - Document static layout ellipsis support ([`abf2ad9`](https://github.com/Icemic/huozi-rs/commit/abf2ad92923063acf19d0e6d22ca1efef5153222))
+    - Add static ellipsis gallery and verify editor isolation ([`45976c5`](https://github.com/Icemic/huozi-rs/commit/45976c5e79a1f4833b774a8429493745221bf29a))
+    - Preserve partial lines and block ellipses across paragraphs ([`2d32f7e`](https://github.com/Icemic/huozi-rs/commit/2d32f7e0f01748ea5a1ea5679c865cf2a60d8e34))
+    - Render ellipsis markers and expose truncation metadata ([`77de3f5`](https://github.com/Icemic/huozi-rs/commit/77de3f54d8a3023ec57408ffdd06688a34d597d4))
+    - Add static layout line limits and ellipsis markers ([`df9cab1`](https://github.com/Icemic/huozi-rs/commit/df9cab1c693776d95df57234ad07b89de40bfc13))
+</details>
+
 ## v0.30.1 (2026-12-22)
 
 ### New Features
@@ -15,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 1 commit contributed to the release.
+ - 2 commits contributed to the release.
  - 1 day passed between releases.
  - 1 commit was understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
@@ -27,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
+    - Release huozi v0.30.1 ([`7713962`](https://github.com/Icemic/huozi-rs/commit/77139620762a7b332b050e043346e2f7ed150237))
     - Re-export text geometry types ([`bc0992c`](https://github.com/Icemic/huozi-rs/commit/bc0992c5e2f14366ac3077d3c56986e8332b6080))
 </details>
 

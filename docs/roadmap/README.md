@@ -16,8 +16,8 @@
 
 | 文档 | 主题 | 状态 |
 | --- | --- | --- |
-| [2026-12-26-ellipsis.md](2026-12-26-ellipsis.md) | 文档行数限制、跨段省略与标记绘制设计基线 | P5 本地回归与人工验收通过，待性能核查和正式依赖复验 |
-| [2026-12-26-ellipsis-tasks.md](2026-12-26-ellipsis-tasks.md) | 提椠扩展与活字接入的阶段任务、验证矩阵和回退范围 | P5 本地回归与人工验收通过，待性能核查和正式依赖复验 |
+| [2026-12-26-ellipsis.md](2026-12-26-ellipsis.md) | 文档行数限制、跨段省略与标记绘制设计基线 | P5 本地回归、人工验收与性能核查通过，待正式依赖切换及复验 |
+| [2026-12-26-ellipsis-tasks.md](2026-12-26-ellipsis-tasks.md) | 提椠扩展与活字接入的阶段任务、验证矩阵和回退范围 | P5 本地回归、人工验收与性能核查通过，待正式依赖切换及复验 |
 | [text-editing.md](text-editing.md) | 基于 tiqian editing 的 huozi 富文本/纯文本编辑能力设计基线 | 代码与自动化验证完成，手工验收待完成 |
 | [text-editing-tasks.md](text-editing-tasks.md) | 上述能力的阶段拆分、任务与验证跟踪 | 代码与自动化验证完成，手工验收待完成 |
 | [markup-and-toolbar.md](markup-and-toolbar.md) | 富文本标记双向同步与工具栏设计基线 | 已审查，待提交，手工验收待完成 |
